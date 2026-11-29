@@ -165,6 +165,57 @@ try:
         check("触及突破位 → 买入预警", len(buys) >= 1, f"alerts={len(r3['alerts'])}")
         ew.ds.effective_trading_date = ORIG[3]  # 恢复真实日期（后续断言用）
 
+        # ----------------------------- 6c. L1 启动两级提醒链 -----------------------------
+        print("[6c] L1 启动日 → 次日追入窗口/假突破")
+        import app.replay as _rp
+        ORIG_TD = _rp.trading_dates
+        _rp.trading_dates = lambda: ["2026-03-20", "2026-03-21", "2026-03-23"]
+        try:
+            # L1 日：末日放量+5.5% 收在20日新高（一字式 high=close 保证新高判定）
+            closes_l = np.linspace(1.0, 1.28, 79)
+            closes_l = np.concatenate([closes_l, [closes_l[-1] * 1.055]])
+            fr = mk_etf(closes_l, vols=np.concatenate([np.full(79, 1e5), [4e5]]))
+            fr.loc[fr.index[-1], "high"] = closes_l[-1]
+            ew.ds.etf_history = lambda code, days=400: fr
+            ew.ds.effective_trading_date = lambda *a, **k: {"date": "20260321"}
+            ew.refresh(force=True); ew.invalidate()
+            sc = ew.scan(push=False)
+            l1 = [x for x in sc["signals"] if x["strategy"] == "启动日·L1"]
+            check("L1 启动日 watch 信号", len(l1) >= 1, f"signals={len(sc['signals'])}")
+            st0 = ew._load_state()[ew._pool_codes()[0][0]]
+            check("launch_pending 落状态", st0.get("launch_pending", {}).get("date") == "2026-03-21"
+                  and st0["launch_pending"]["ref_price"] > 0)
+            # 次日高开 +2%：追入窗口
+            ew.ds.effective_trading_date = lambda *a, **k: {"date": "20260323"}
+            ref = st0["launch_pending"]["ref_price"]
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": ref * 1.02, "pct": None,
+                                              "volume": None, "turnover": None} for c, n in ew._pool_codes()]
+            r1 = ew.intraday_check()
+            go = [a for a in r1["alerts"] if "追入窗口" in a["kind"]]
+            check("次日高开≥1% → 追入窗口提醒", len(go) >= 1, f"alerts={len(r1['alerts'])}")
+            r2 = ew.intraday_check()
+            go2 = [a for a in r2["alerts"] if "追入窗口" in a["kind"]]
+            check("追入窗口当日去重", len(go2) == 0)
+            # 次日低开 -2%：假突破
+            ew._intraday_alerted.clear()
+            ew._persist_state({ew._pool_codes()[0][0]: {"launch_pending": {"date": "2026-03-21",
+                                "ref_price": ref, "consumed": False}}})
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": ref * 0.98, "pct": None,
+                                              "volume": None, "turnover": None} for c, n in ew._pool_codes()]
+            r3 = ew.intraday_check()
+            no = [a for a in r3["alerts"] if "假突破" in a["kind"]]
+            check("次日低开≤-1% → 假突破提醒", len(no) >= 1, f"alerts={len(r3['alerts'])}")
+            # 过期 pending 不消费
+            ew._intraday_alerted.clear()
+            ew._persist_state({ew._pool_codes()[0][0]: {"launch_pending": {"date": "2026-03-10",
+                                "ref_price": ref, "consumed": False}}})
+            r4 = ew.intraday_check()
+            old = [a for a in r4["alerts"] if "追入窗口" in a["kind"] or "假突破" in a["kind"]]
+            check("过期 pending 不触发", len(old) == 0)
+        finally:
+            _rp.trading_dates = ORIG_TD
+            ew._intraday_alerted.clear()
+
         # ----------------------------- 7. 配置默认值 -----------------------------
         print("[7] 配置默认值")
         ec = AppConfig().etf

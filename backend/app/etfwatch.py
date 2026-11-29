@@ -190,6 +190,17 @@ def _eval_item(code: str, name: str, df: pd.DataFrame, today: str,
             sigs.append({"strategy": "波动收缩突破", "stage": "trigger", "stage_label": "卖出",
                          "direction": "down",
                          "reasons": [f"收盘跌回中轨{cur['bb_mid']:.3f}（回测离场口径）"]})
+    # L1 启动日（放量破20日新高）：两级提醒链的第一级（当日收盘确认）。
+    # 回测（10ETF长历史268件）：L1次日高开≥1% → T+1 +2.21%/85.2%、T+5 +8.50%（追入窗口）；
+    # L1次日低开≤-1% → T+1 -3.83%/5.9%（假突破，勿接）。整体L1无增量，分层后是教科书动量结构。
+    launch_l1 = False
+    try:
+        hi20_prev = float(df["high"].astype(float).rolling(20).max().shift(1).iloc[i])
+        vr_ef = vr if vr is not None else 0.0
+        launch_l1 = bool(np.isfinite(hi20_prev) and float(df["high"].iloc[i]) > hi20_prev
+                         and vr_ef >= 1.5 and float(cur["pct_change"]) >= 2.0)
+    except Exception:  # noqa: BLE001
+        launch_l1 = False
     # 读数面板（z20/r5 恒计算；冰点与趋势标注共用）
     ma20 = float(cur["bb_mid"])
     sd20 = float(d["close"].rolling(20).std(ddof=0).iloc[i])
@@ -198,6 +209,7 @@ def _eval_item(code: str, name: str, df: pd.DataFrame, today: str,
     readings["z20"] = round(z20, 2)
     readings["r5"] = round(r5, 2)
     readings["pct"] = round(float(cur["pct_change"]), 2)
+    readings["launch_l1"] = launch_l1
     # 情绪冰点状态提醒（防抄底，非买入信号）：z20 与 5日跌幅双确认。
     # 2026-11-28 回测：冰点组 T+5 仅 +0.1~0.25pp 微增量、T+10 平均 -0.4~-0.6%——冰点后大概率继续弱。
     freeze = False
@@ -208,11 +220,18 @@ def _eval_item(code: str, name: str, df: pd.DataFrame, today: str,
                          "direction": "down",
                          "reasons": [f"z20={z20:.2f}≤{ec.freeze_z} 且 5日{r5:+.1f}%≤{ec.freeze_r5}%——情绪冰点",
                                      "回测：冰点后 T+10 平均 -0.4~-0.6%，是弱不是买点，勿急于接刀"]})
+    # L1 启动日提醒（两级第一级；非持仓才提醒"可追"，持仓者属持有/加仓信息不另发）
+    if launch_l1 and not in_pos:
+        sigs.append({"strategy": "启动日·L1", "stage": "watch", "stage_label": "放量新高启动",
+                     "direction": "up",
+                     "reasons": ["放量突破20日新高（量比≥1.5∧涨幅≥2%）——两级提醒第一级（当日收盘确认）",
+                                 "次日口径（268件回测）：高开≥1%=追入窗口（T+1 +2.21%/85.2%，T+5 +8.5%）；"
+                                 "低开≤-1%=假突破（T+1 -3.83%/5.9%，勿接）"]})
     chg = float(cur["pct_change"])
     return {"code": code, "name": nm, "price": round(float(cur["close"]), 3),
             "chg": round(chg, 2), "date": str(d["date"].iloc[i])[:10],
             "signals": sigs, "readings": readings,
-            "flags": {"squeeze": sq, "freeze": freeze, "in_pos": in_pos}}
+            "flags": {"squeeze": sq, "freeze": freeze, "in_pos": in_pos, "launch": launch_l1}}
 
 
 def scan(push: bool = True) -> dict[str, Any]:
@@ -268,16 +287,22 @@ def scan(push: bool = True) -> dict[str, Any]:
             signals.append(row)
             if sig["stage"] == "trigger":
                 rows.append(row)
+        # L1 启动日 → 落 pending（次日盘中链：高开≥1%=追入窗口 / 低开≤-1%=假突破）
+        lp_flag = bool(r["flags"].get("launch")) and not r["flags"]["in_pos"]
+        if lp_flag:
+            prev = state.get(code) or {}
+            state[code] = {**prev, "launch_pending": {"date": today, "ref_price": r["price"],
+                                                      "consumed": False}}
         # 纸面持仓状态翻转（按信号口径，人工实际成交以券商为准）
         for sig in r["signals"]:
             if sig["stage"] == "trigger":
                 if sig["direction"] == "up" and not r["flags"]["in_pos"]:
-                    state[code] = {"in_position": True, "entry_date": today,
-                                   "entry_price": r["price"],
+                    state[code] = {**(state.get(code) or {}), "in_position": True,
+                                   "entry_date": today, "entry_price": r["price"],
                                    "life_line": r["readings"]["bb_mid"]}
                     r["flags"]["in_pos"] = True
                 elif sig["direction"] == "down" and r["flags"]["in_pos"]:
-                    state[code] = {"in_position": False,
+                    state[code] = {**(state.get(code) or {}), "in_position": False,
                                    "last_exit_date": today,
                                    "last_exit_price": r["price"]}
                     r["flags"]["in_pos"] = False
@@ -467,7 +492,16 @@ def intraday_check() -> dict[str, Any]:
     spot = {x["code"]: x for x in ds.etf_spot(30)}
     bars = _load_bars()
     state = _load_state()
+    # L1 pending 激活窗口：pending.date == 今日的上一交易日（次日才有效，过期作废）
+    try:
+        from . import replay as rp
+        _tds = rp.trading_dates()
+        _pos = _tds.index(today) if today in _tds else -1
+        prev_td = _tds[_pos - 1] if _pos >= 1 else None
+    except Exception:  # noqa: BLE001
+        prev_td = None
     alerts: list[dict[str, Any]] = []
+    dirty = False
     for code, name in _pool_codes():
         q = spot.get(code)
         df = bars.get(code)
@@ -482,6 +516,27 @@ def intraday_check() -> dict[str, Any]:
         live = float(q["price"])
         rec = state.get(code) or {}
         in_pos = bool(rec.get("in_position")) or code in _held_codes()
+        # ===== L1 两级提醒第二级（次日盘中）=====
+        rec_lp = state.get(code) or {}
+        lp = rec_lp.get("launch_pending") or {}
+        if prev_td and lp.get("date") == prev_td and not lp.get("consumed"):
+            ref = float(lp.get("ref_price") or 0)
+            gap = (live / ref - 1) * 100 if ref > 0 else 0.0
+            if gap >= 1.0 and f"{code}:launch_go" not in _intraday_alerted:
+                _intraday_alerted.add(f"{code}:launch_go")
+                lp["consumed"] = True
+                dirty = True
+                alerts.append({"code": code, "name": name or q.get("name", code), "direction": "up",
+                               "kind": "🚀追入窗口", "price": live, "line": round(ref, 3),
+                               "note": f"L1放量新高次日高开{gap:+.1f}%（≥1%）——回测该层 T+1 +2.21%/85.2%、"
+                                       f"T+5 +8.5%；T+1当日买次日起可卖，破L1收盘{ref:.3f}离场"})
+            elif gap <= -1.0 and f"{code}:launch_no" not in _intraday_alerted:
+                _intraday_alerted.add(f"{code}:launch_no")
+                lp["consumed"] = True
+                dirty = True
+                alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
+                               "kind": "⚠️假突破·勿接", "price": live, "line": round(ref, 3),
+                               "note": f"L1次日低开{gap:+.1f}%（≤-1%）——回测该层 T+1 -3.83%/胜率5.9%，勿接刀"})
         if in_pos and live < mid and f"{code}:sell" not in _intraday_alerted:
             _intraday_alerted.add(f"{code}:sell")
             alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
@@ -492,6 +547,8 @@ def intraday_check() -> dict[str, Any]:
             alerts.append({"code": code, "name": name or q.get("name", code), "direction": "up",
                            "kind": "买入预警", "price": live, "line": round(up, 3),
                            "note": f"盘中触及突破位{up:.3f}；若收盘确认（≥上轨）次日执行买入"})
+    if dirty:
+        _persist_state(state)
     if alerts and push_notify_enabled(cfg):
         title = f"【ETF 盘中预警】{datetime.now().strftime('%H:%M')} {len(alerts)} 条（预警≠确认，收盘复核为准）"
         body = ""
