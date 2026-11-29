@@ -191,8 +191,12 @@ onMounted(loadData)
             <span v-else class="text-gray-400">--</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="center">
+        <el-table-column label="操作" width="140" align="center">
           <template #default="{ row }">
+            <el-button link :type="row.in_position ? 'warning' : 'success'" size="small"
+                       @click="toggleHold(row)">
+              {{ row.in_position ? '取消持有' : '标记持有' }}
+            </el-button>
             <el-button link type="danger" size="small" @click="removeFromPool(row)">移出</el-button>
           </template>
         </el-table-column>
