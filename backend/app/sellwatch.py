@@ -66,7 +66,7 @@ def _completed_history(code: str) -> pd.DataFrame | None:
 
 def _evaluate(code: str, name: str, quote: dict[str, Any],
               rules: dict[str, Any], mode: str,
-              cost: float | None = None) -> list[dict[str, Any]]:
+              cost: float | None = None, bull: bool = False) -> list[dict[str, Any]]:
     hist = _completed_history(code)
     if hist is None or len(hist) < 25:
         return []
@@ -230,7 +230,10 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
         # 厚利档移动止盈：浮盈≥15%时，收盘跌破MA10且收阴即确认，不等急跌8%。
         # 目的是让会稽山/万向这类主升浪在均线走坏时离场，而非被单日急跌洗出。
         trail_confirm = bool(thick and trail_ma10 and ma10 > 0 and cur < ma10 and is_yin)
-        if shrink_limit_hit or ma10_confirm or trail_confirm:
+        # 强市放宽卖出（默认关）：强市里不因单日急跌/破MA10 砍仓，弱市照常。
+        # 2026-11-30 五年回测：现行配置 +1.44% → 关第3通道 +1.31%，全线劣化，默认不启用。
+        bull_relax = bool(rules.get("bull_relax_enabled", False)) and bull
+        if (shrink_limit_hit or ma10_confirm or trail_confirm) and not bull_relax:
             reasons = [f"尾盘{(pct or 0):+.2f}%，现价{cur:.2f}"]
             if trail_confirm and not shrink_limit_hit and not ma10_confirm:
                 reasons.append(f"厚利档移动止盈：浮盈{profit_pct:.1f}%≥{float(rules.get('tier_profit_pct', 0.30)) * 100:g}%，"
@@ -274,7 +277,7 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
         # 找最近涨停日 L（30日内最近一次收盘封板）
         L = None
         dl = [str(x) for x in hist.get("date", pd.RangeIndex(len(closes)))]
-        for j in range(min(len(closes) - 1, touch_win - 1), -1, -1):
+        for j in range(len(closes) - 1, max(len(closes) - touch_win - 1, -1), -1):
             th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
             pcv = pct_val(j)
             if pcv is not None and pcv >= th and closes[j] >= highs[j] * 0.995:
@@ -371,6 +374,20 @@ def scan(mode: str = "intraday") -> dict[str, Any]:
         return result
     quotes = ds.spot_quote_map(holdings)
     names = ds.stock_code_names()
+    # 强市放宽卖出（默认关）：只有开启时才取大盘环境，避免每轮多打一次指数请求
+    bull = False
+    bull_label = None
+    if cfg.sell.bull_relax_enabled:
+        try:
+            reg = ds.market_regime(ma_period=cfg.market_regime.ma_period,
+                                   slope_lookback=cfg.market_regime.slope_lookback,
+                                   index_code=cfg.market_regime.index_code)
+            bull = bool(reg.get("bull")) and not reg.get("degraded")
+            bull_label = reg.get("label")
+        except Exception:  # noqa: BLE001
+            bull = False
+    result["bull_relax"] = bull
+    result["market_label"] = bull_label
     # 去重键按数据交易日：休市多次扫描仍指向同一交易日，不会重复刷屏
     today = ds.effective_trading_date()["date"]
     found: list[dict[str, Any]] = []
@@ -388,7 +405,8 @@ def scan(mode: str = "intraday") -> dict[str, Any]:
                 state.confirm_peak.pop(code, None)
         try:
             cost = cfg.holding_costs.get(code)
-            found.extend(_evaluate(code, names.get(code, q.get("name", code)), q, rules, mode, cost=cost))
+            found.extend(_evaluate(code, names.get(code, q.get("name", code)), q, rules, mode,
+                                   cost=cost, bull=bull))
         except Exception:  # noqa: BLE001
             continue
 

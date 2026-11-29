@@ -51,10 +51,23 @@ class StrategyRules(BaseModel):
     strong_accel_ratio: float = Field(default=2.0, ge=1.0, le=8, description="连续板直接加速放量阈值")
     strong_max_vol_ratio: float = Field(default=3.0, ge=0.0, le=20.0,
                                          description="强势续攻量比上限(0=不限)。10月回测:量比<3时大亏-43%、妖股保留85.7%，"
-                                                     "monster模式强制开启强势续攻，默认3.0保护追高")
+                                                     "妖股模式若手动开启强势续攻时同样生效，默认3.0保护追高")
     # 洗盘反包（大跌洗盘后首板反包，抓连板股启动初期）
     wash_lookback: int = Field(default=8, ge=3, le=15, description="洗盘反包回看窗口(交易日)")
     wash_drop_pct: float = Field(default=7.0, ge=3.0, le=15.0, description="洗盘大跌门槛(跌幅百分比,默认7%)")
+    # 位置过滤（2026-11-30 五年回测）：反包当日已是追高位置的信号质量更差。
+    wash_pos_filter_enabled: bool = Field(
+        default=False,
+        description="洗盘反包位置过滤：近10日涨幅与距60日高点同时达标才出信号（默认关）。"
+                    "五年回测（闸门内）：加换手≤8%后 49.2%/+2.18% → 再加位置过滤 51.8%/+2.21%，"
+                    "但笔数 -31%、累计收益 -30%（1500→1052），2025 年略差；"
+                    "三条全开只覆盖 25/1210 个交易日（约 5 天/年），信号会明显变少——"
+                    "要极致胜率再开，日常盯盘建议关")
+    wash_gain10_max: float = Field(default=5.0, ge=0, le=50,
+                                   description="位置过滤·近10日累计涨幅上限(%)：超过视为追高，不出信号（默认5%）")
+    wash_dist60h_max: float = Field(default=-10.0, ge=-50, le=0,
+                                    description="位置过滤·距60日高点上限(%)：越接近0越贴高点，"
+                                                "超过此值（如 -5%）视为追高，不出信号（默认 -10%，即需离高点至少10%）")
     # 下跌战法
     death_cross_window: int = Field(default=5, ge=1, le=15, description="死叉回看窗口(交易日)")
     death_high_pct: float = Field(default=0.5, ge=0, le=1, description="双线死叉相对高位分位门槛")
@@ -277,6 +290,13 @@ class SellConfig(BaseModel):
                                     description="厚利档缩量跌停确认门槛(默认11.5%，基准档9.5%)")
     tier_ma10_trail: bool = Field(default=True,
                                   description="厚利档启用10日线移动止盈：跌破MA10且收阴即确认，不等急跌")
+    # 强市放宽卖出（2026-11-30 五年回测证伪，默认关）
+    bull_relax_enabled: bool = Field(default=False,
+                                     description="强市放宽卖出：指数站上MA20且MA20向上时，关闭第3通道"
+                                                 "「急跌破位」尾盘确认（缩量跌停/破MA10），弱市自动恢复。"
+                                                 "5 年回测（9431 笔反包样本）全线劣于现行：现行配置 +1.44% → "
+                                                 "关第3通道 +1.31%、再关第4通道 +0.99%、"
+                                                 "加浮盈≥10%门槛 +1.37%，仅 2022 年例外。默认关，供实盘对照")
 
 
 class FundamentalFilterConfig(BaseModel):
@@ -324,6 +344,11 @@ class MarketRegimeConfig(BaseModel):
     wash_primary: bool = Field(default=True, description="洗盘反包设为主战法（通知/排序优先）")
     strong_requires_bull: bool = Field(default=True,
                                        description="强势续攻仅在强市开启（弱市自动屏蔽该战法）")
+    monster_force_strong: bool = Field(default=False,
+                                       description="妖股模式是否强制开启强势续攻。5 年回测（2021-12~2026-11）："
+                                                   "强势续攻无闸门口径 18893 笔胜率 27.2%、平均 -1.66%、盈亏比 0.68，"
+                                                   "是妖股模式 -0.19% 的主要拖累；关掉强制续攻后妖股模式（反包+无闸门）"
+                                                   "回到 42.2%/+1.82%。默认关，保留开关供对照")
     # 情绪点火闸门：昨日涨停股今日溢价决定今日能否开新仓（妖股模式自动绕过）
     ignition_enabled: bool = Field(default=True,
                                    description="是否启用情绪点火闸门：昨日涨停股今日涨幅中位数低于阈值时暂停开新仓")
@@ -341,10 +366,15 @@ class MarketRegimeConfig(BaseModel):
                                    description="点火监控最小样本池(昨日涨停家数)，过小不可信则跳过")
     ignition_auto_scan: bool = Field(default=False,
                                      description="点火确认后是否立即执行一次全市场扫描推送（默认关，仅提醒；稳妥起见信号仍按推送时点出）")
-    ignition_min_breadth: int = Field(default=0, ge=0, le=1000,
+    ignition_min_breadth: int = Field(default=60, ge=0, le=1000,
                                       description="点火日广度确认：当日实时涨停家数≥此值才开仓（0=关）。"
-                                                  "回测：按阶段拆分，点火∧高潮(家数≥100)信号胜率82.7%/+8.3万，"
-                                                  "点火∧修复(家数不足)仅14.6%/-5.1万；默认关，建议12月前瞻验证后开启")
+                                                  "阶段研究：点火∧高潮(家数≥100)信号胜率82.7%/+8.3万，"
+                                                  "点火∧修复(家数不足)仅14.6%/-5.1万。2026-11-30 五年回测复核"
+                                                  "（闸门+换手≤8%，604~689 笔）：60→50.1%/+2.31%/累计1537、"
+                                                  "80→50.3%/+2.33%/累计1433、100→52.2%/累计1311，三档胜率"
+                                                  "差异不显著（95%CI±4pp）。60 档与 80 档开仓日仅差 1 天但"
+                                                  "累计收益最高，故默认 60（盘中 14:00 池子约覆盖九成，等效全量约 68）；"
+                                                  "只做普涨日设 100，0=关")
     ignition_tier_breadth: int = Field(default=100, ge=1, le=1000,
                                        description="全仓档广度阈值：点火日当日涨停家数≥此值为全仓档，低于为试错档"
                                                    "(建议1/4仓位)。纯提示不拦截——回测全仓档胜率82.7%、试错档19.8%，"
@@ -384,6 +414,12 @@ class MarketFilterConfig(BaseModel):
     bj: bool = Field(default=False, description="北交所（43/83/87/92 开头）")
     min_price: float = Field(default=0.0, ge=0, description="最低股价(元)，0 表示不限")
     max_price: float = Field(default=0.0, ge=0, description="最高股价(元)，0 表示不限")
+    turnover_max: float = Field(default=8.0, ge=0.0, le=100.0,
+                                description="换手率上限(%)，反包/续攻当日换手超过此值不产生买入信号（0=不限）。"
+                                            "五年回测（8310 笔反包）：换手≤8% 5137 笔胜率 47.9%/均 +2.69%/累计 +1.38 万；"
+                                            "换手>8% 3173 笔仅 33.1%/+0.40%——换手过高=分歧过大、承接差。"
+                                            "叠加大盘闸门后 45.2%→49.2%，累计收益 1465→1500（不降反升），5/5 年提升。"
+                                            "抓妖股模式同样生效：关掉(0)会多保留约 40% 的大牛，但胜率降 14pp")
     daily_signal_cap: int = Field(default=0, ge=0, le=200,
                                   description="每次扫描最多推送的信号数(0=不限)。回测:点火日信号可多达71只集中爆发"
                                               "(单只1万需71万资金)，按资金量设10~20可控制占用；随机等权抽签，"
@@ -593,11 +629,13 @@ def effective_config() -> AppConfig:
 
     - stable（稳健）：原样返回，维持「洗盘反包 + 情绪点火闸门」冠军方案与
       大盘过滤 + 分档默认关的既有行为。
-    - monster（抓妖股）：放开弱市闸门与点火闸门，并强制开启强势续攻
-      （连板加速分支是抓妖股的发动机——洗盘反包只抓反包首板，抓不到
-      连板股行进中段，如会稽山这类弱市连板启动），让妖股能进入信号池；
+    - monster（抓妖股）：放开弱市闸门与点火闸门，让妖股能进入信号池；
       卖出端强制启用厚利分档，但关闭 MA10 移动止盈——回测里移动止盈把
       002667 从 +45.9% 提前砍在 +15.8%，是抓妖股的大忌。
+      **不再强制开启强势续攻**（2026-11-30 五年回测）：强势续攻无闸门口径
+      18893 笔胜率 27.2%、平均 -1.66%，是妖股模式 -0.19% 的主要拖累；
+      关掉强制续攻后，妖股模式（反包 + 无闸门）为 42.2%/+1.82%。
+      需要保留旧行为的，把 market_regime.monster_force_strong 设为 true。
 
     用 model_copy 生成副本，绝不写回 load_config 的缓存对象，避免一次扫描
     把用户持久化配置里的战法开关改掉（旧代码曾在 half 模式直接改 cfg）。
@@ -608,12 +646,13 @@ def effective_config() -> AppConfig:
     eff = cfg.model_copy(deep=True)
     if cfg.run_mode != "monster":
         return eff
-    # 扫描端：无视大盘弱市闸门与点火闸门，并强制开启强势续攻
-    # （连板加速引擎，妖股行进中段的唯一来源；洗盘反包只抓反包首板）
+    # 扫描端：无视大盘弱市闸门与点火闸门
     eff.market_regime.enabled = False
     eff.market_regime.strong_requires_bull = False
     eff.market_regime.ignition_enabled = False
-    eff.strategies.强势续攻 = True
+    # 强势续攻：默认不再强制开启（5 年回测证伪），仅在显式开关下保留旧行为
+    if eff.market_regime.monster_force_strong:
+        eff.strategies.强势续攻 = True
     # 卖出端：厚利档放宽止损，但绝不移动止盈，让主升浪跑完
     eff.sell.tier_enabled = True
     eff.sell.tier_ma10_trail = False

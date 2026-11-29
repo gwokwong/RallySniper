@@ -59,7 +59,12 @@ try:
     base.run_mode = "monster"
     eff_m = C.effective_config()
     check("投影·monster 关大盘/点火闸门", eff_m.market_regime.enabled is False and eff_m.market_regime.ignition_enabled is False)
-    check("投影·monster 强制开强势续攻", eff_m.strategies.强势续攻 is True)
+    # 2026-11-30 五年回测：强势续攻无闸门 18893 笔 -1.66%，是妖股模式的主要拖累，
+    # 故 monster 不再强制开启；旧行为由 market_regime.monster_force_strong 保留。
+    check("投影·monster 默认不强制开强势续攻", eff_m.strategies.强势续攻 is False)
+    base.market_regime.monster_force_strong = True
+    check("投影·monster_force_strong 打开后恢复强制续攻", C.effective_config().strategies.强势续攻 is True)
+    base.market_regime.monster_force_strong = False
     check("投影·monster 厚利档开+关移动止盈", eff_m.sell.tier_enabled is True and eff_m.sell.tier_ma10_trail is False)
     check("投影·monster 不污染磁盘缓存", base.market_regime.enabled is True and base.sell.tier_enabled is False and base.sell.tier_ma10_trail is True)
 finally:
@@ -104,6 +109,18 @@ try:
     # trail→ma10→缩量跌停 优先级展示其一）。真破位保护有效 = 产出确认级卖出信号。
     confirms = [x for x in res2 if x.get("strategy") == "急跌破位" and x.get("level") == "确认"]
     check("卖出·缩量跌停真破位通道可触发", len(confirms) >= 1, str([x.get("strategy") for x in res2]))
+
+    # 强市放宽卖出（默认关）：开+强市时第3通道不确认；开+弱市、关+强市都照常
+    rb = dict(rules, bull_relax_enabled=True)
+    got = [x for x in sw._evaluate("600002", "测试", q2, rb, "confirm", cost=10.0, bull=True)
+           if x.get("strategy") == "急跌破位" and x.get("level") == "确认"]
+    check("卖出·bull_relax 强市关闭急跌破位确认", len(got) == 0, str([x.get("strategy") for x in got]))
+    got = [x for x in sw._evaluate("600002", "测试", q2, rb, "confirm", cost=10.0, bull=False)
+           if x.get("strategy") == "急跌破位" and x.get("level") == "确认"]
+    check("卖出·bull_relax 弱市照常确认", len(got) >= 1)
+    got = [x for x in sw._evaluate("600002", "测试", q2, rules, "confirm", cost=10.0, bull=True)
+           if x.get("strategy") == "急跌破位" and x.get("level") == "确认"]
+    check("卖出·bull_relax 默认关不受强市影响", len(got) >= 1)
 finally:
     sw._completed_history = orig
 

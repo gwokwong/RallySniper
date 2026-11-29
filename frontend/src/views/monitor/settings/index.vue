@@ -45,13 +45,13 @@
         <ElRadioButton value="monster">
           <div class="mode-opt">
             <div class="mode-opt-title">抓妖股模式</div>
-            <div class="mode-opt-desc">弱市照开、放开连板加速，厚利票只放宽止损不移动止盈，让翻倍票跑完。建议只用小仓位（≤30%）。</div>
+            <div class="mode-opt-desc">弱市照开、厚利票只放宽止损不移动止盈，让翻倍票跑完。建议只用小仓位（≤30%）。</div>
           </div>
         </ElRadioButton>
       </ElRadioGroup>
       <div class="mode-tip">
         <b>为什么分两套：</b>妖股是右尾事件——会稽山这类票在弱市恐慌中启动，事前和垃圾票无法区分。"大盘过滤/战法倾斜/移动止盈"会同时削掉大亏和大赚。妖股模式关掉这三道闸门换取捕获翻倍票的机会，代价是胜率更低、回撤更大，所以务必用小仓位参与。
-        <span v-if="config.run_mode === 'monster'" class="mode-warn">当前为抓妖股模式：大盘环境过滤与情绪点火闸门被绕过、强势续攻（连板加速）强制开启，下方对应开关在本模式下不生效；卖出只在标的池录入成本价后按浮盈分档生效（不移动止盈）。稳健模式（默认）= 洗盘反包 + 情绪点火闸门（三个月回测胜率 64.5%）。</span>
+        <span v-if="config.run_mode === 'monster'" class="mode-warn">当前为抓妖股模式：大盘环境过滤与情绪点火闸门被绕过，下方对应开关在本模式下不生效；卖出只在标的池录入成本价后按浮盈分档生效（不移动止盈）。<b>强势续攻不再强制开启</b>——五年回测该战法 18893 笔胜率 27.2%、平均 -1.66%，是妖股模式的主要拖累（关掉后反包无闸门回到 42.2%/+1.82%），需要旧行为可打开「妖股模式强制开启强势续攻」。稳健模式（默认）= 洗盘反包 + 情绪点火闸门。</span>
       </div>
     </ElCard>
 
@@ -265,6 +265,13 @@
               <p class="text-xs text-gray-400 mt-1">
                 8-10月下跌市回测未证明其有效（胜率不变、15%门槛误伤妖股），故默认关闭；震荡/上涨市如需尝试建议门槛≥30%。需在标的池标记持有并录入成本价才生效。
               </p>
+              <div class="flex items-center justify-between mb-1 mt-2">
+                <span class="text-xs text-gray-500">强市放宽卖出（强市关闭「急跌破位」尾盘确认）</span>
+                <ElSwitch v-model="config.sell.bull_relax_enabled" size="small" />
+              </div>
+              <p class="text-xs text-gray-400">
+                五年回测（9431 笔反包样本）全线劣于现行：现行 +1.44% → 关第3通道 +1.31%、再关MA10连续破位 +0.99%、加浮盈≥10%门槛 +1.37%，只有 2022 年例外。默认关闭，供实盘对照。
+              </p>
             </div>
           </ElForm>
         </ElCard>
@@ -300,6 +307,10 @@
               <ElSwitch v-model="config.market_regime.strong_requires_bull" size="small" />
             </div>
             <div class="flex items-center justify-between mb-1">
+              <span class="text-xs text-gray-500">妖股模式强制开启强势续攻（五年回测证伪，默认关）</span>
+              <ElSwitch v-model="config.market_regime.monster_force_strong" size="small" />
+            </div>
+            <div class="flex items-center justify-between mb-1">
               <span class="text-xs text-gray-500">情绪点火闸门（昨日涨停股今日溢价低于阈值暂停开新仓，抓妖股模式绕过）</span>
               <ElSwitch v-model="config.market_regime.ignition_enabled" size="small" />
             </div>
@@ -313,7 +324,9 @@
               <ElInputNumber v-model="config.market_regime.ignition_min_breadth" :min="0" :max="1000" :step="10" style="width:100%" />
               <div class="text-xs text-gray-400">
                 阶段研究：点火∧高潮(家数≥100)信号胜率 82.7%/+8.3万，点火∧家数不足(修复反弹)仅 14.6%/-5.1万。
-                设 100 复现「只做普涨日」；默认 0 关闭，建议 12 月前瞻验证后开启。
+                五年回测复核（闸门+换手≤8%）：60→665 笔 50.1%/+2.31%/累计 1537；80→614 笔 50.3%/累计 1433；
+                100→536 笔 52.2%/累计 1311。三档胜率差异不显著（95%CI±4pp），60 档开仓日仅比 80 多 1 天但累计收益最高。
+                默认 60（盘中 14:00 池子约覆盖九成，等效全量约 68）；只做普涨日设 100，0=关。
               </div>
             </ElFormItem>
             <div v-if="config.market_regime.ignition_enabled" class="flex items-center justify-between mb-1">
@@ -688,6 +701,27 @@
             <p class="text-xs text-gray-400 mt-1">
               近8日内出现大跌/跌停洗盘（跌幅≥7%）、今日涨停且收盘价收复洗盘日跌幅（反包）、昨日非涨停（避开连板中途刷屏）即提醒。抓万向德农8/21跌停洗盘、8/25首板反包这类启动初期买点。
             </p>
+            <div class="flex items-center justify-between mb-1 mt-3">
+              <span class="text-xs text-gray-500">位置过滤（近10日涨幅与距60日高点双达标才出信号）</span>
+              <ElSwitch v-model="config.strategy_rules.wash_pos_filter_enabled" size="small" />
+            </div>
+            <ElRow v-if="config.strategy_rules.wash_pos_filter_enabled" :gutter="12">
+              <ElCol :span="12">
+                <ElFormItem label="近10日涨幅上限(%)">
+                  <ElInputNumber v-model="config.strategy_rules.wash_gain10_max" :min="0" :max="50" :step="1" style="width:100%" />
+                </ElFormItem>
+              </ElCol>
+              <ElCol :span="12">
+                <ElFormItem label="距60日高点上限(%)">
+                  <ElInputNumber v-model="config.strategy_rules.wash_dist60h_max" :min="-50" :max="0" :step="1" style="width:100%" />
+                </ElFormItem>
+              </ElCol>
+            </ElRow>
+            <p v-if="config.strategy_rules.wash_pos_filter_enabled" class="text-xs text-gray-400 mt-1">
+              五年回测（闸门内）：加换手≤8% 后 49.2%/+2.18% → 再加位置过滤 51.8%/+2.21%，
+              但笔数 -31%、累计收益 -30%（1500→1052），2025 年略差；三条全开只覆盖 25/1210 个交易日（约 5 天/年）。
+              要极致胜率再开，日常盯盘建议关。
+            </p>
           </ElForm>
         </ElCard>
 
@@ -723,6 +757,14 @@
                 </ElFormItem>
               </ElCol>
             </ElRow>
+            <div class="rules-subtitle mt-4">信号质量</div>
+            <ElFormItem label="换手率上限(%)，0=不限">
+              <ElInputNumber v-model="config.market_filter.turnover_max" :min="0" :max="100" :step="0.5" style="width:100%" />
+              <div class="text-xs text-gray-400">
+                五年回测（8310 笔反包）：换手≤8% 5137 笔胜率 47.9%/均 +2.69%；换手&gt;8% 3173 笔仅 33.1%/+0.40%。
+                叠加大盘闸门后胜率 45.2%→49.2%，累计收益不降反升，5/5 年提升。换手过高=分歧过大、承接差。
+              </div>
+            </ElFormItem>
             <div class="rules-subtitle mt-4">信号数量</div>
             <ElFormItem label="每次扫描最多推送（0=不限）">
               <ElInputNumber v-model="config.market_filter.daily_signal_cap" :min="0" :max="200" :step="5" style="width:100%" />
@@ -922,12 +964,13 @@ const config = reactive<any>({
     bj: false,
     min_price: 0,
     max_price: 0,
+    turnover_max: 8,
     daily_signal_cap: 0
   },
   market_regime: {
     enabled: true, index_code: 'sh000001', ma_period: 20, slope_lookback: 5,
     weak_action: 'half', wash_primary: true, strong_requires_bull: true,
-    ignition_enabled: true, ignition_threshold: 3.0, ignition_min_breadth: 0,
+    ignition_enabled: true, ignition_threshold: 3.0, ignition_min_breadth: 60,
     ignition_watch_enabled: true, ignition_watch_minutes: 5, ignition_sustain_checks: 3,
     ignition_bomb_gate_enabled: true, ignition_bomb_rate_max: 45.0,
     momentum_dead_zone_enabled: true, momentum_dead_low: -5.0, momentum_dead_high: 0.0,

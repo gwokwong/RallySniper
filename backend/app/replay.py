@@ -216,7 +216,7 @@ def refresh(end_date: str | None = None) -> dict[str, Any]:
 
 def _cfg_fingerprint(cfg) -> str:
     raw = json.dumps({
-        "v": 5,  # v5: 动量死区闸门
+        "v": 6,  # v6: 广度闸门独立判定 + 换手率上限
         "strategies": cfg.strategies.model_dump(),
         "rules": cfg.strategy_rules.model_dump(),
         "sell": cfg.sell.model_dump(),
@@ -311,8 +311,10 @@ def replay(date: str) -> dict[str, Any]:
         if br is not None and br > br_max:
             ignited = False
             blocked = f"炸板闸门（{prev_day} 市场炸板率 {br:.1f}% > {br_max:g}%，资金分歧极大）"
-    elif cfg.market_regime.ignition_enabled and cfg.market_regime.ignition_min_breadth > 0 \
+    # 广度确认与实盘同口径：独立判定（原先挂在炸板闸门的 elif 上，开启炸板闸门时永不生效）
+    if ignited and cfg.market_regime.ignition_min_breadth > 0 \
             and n_zt < int(cfg.market_regime.ignition_min_breadth):
+        ignited = False
         blocked = (f"情绪点火但广度不足（当日涨停 {n_zt} 家 < {cfg.market_regime.ignition_min_breadth}，"
                    f"属修复反弹非高潮）")
 
@@ -364,9 +366,15 @@ def replay(date: str) -> dict[str, Any]:
             mf = cfg.market_filter.model_dump()
             if mf.get("a_kill_skip_enabled", True) and mw.recent_a_kill(d, mf):
                 return None
+            # 换手率上限（2026-11-30）与实盘 _scan_one 同口径：换手>8% 不出信号
+            t_max = float(mf.get("turnover_max", 0) or 0)
+            vp_on = bool(mf.get("vp_combo_filter_enabled", False))
+            to_j = _turnover_at(code, i) if (t_max > 0 or vp_on) else None
+            if t_max > 0 and to_j is not None and float(to_j) > t_max:
+                return None
             # 换手率×量比四象限过滤（C1 温和放量反包=回测最差象限）：bars 内存索引
             # 无换手率列，按需读 CSV 补（带缓存，回放候选只有数百只）
-            if mf.get("vp_combo_filter_enabled", False):
+            if vp_on:
                 vr_j = None
                 try:
                     vols = df["volume"].to_numpy(dtype=float)
@@ -374,7 +382,6 @@ def replay(date: str) -> dict[str, Any]:
                         vr_j = float(vols[i]) / float(vols[i - 5:i].mean())
                 except Exception:  # noqa: BLE001
                     vr_j = None
-                to_j = _turnover_at(code, i)
                 if mw.vp_combo_should_skip(to_j, vr_j, mf):
                     return None
             best = max(hits, key=lambda x: x[1].get("strength", 0))

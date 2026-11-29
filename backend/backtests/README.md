@@ -26,8 +26,22 @@
 - 动量死区：市场5日动量-5~0%阴跌区入场 24.7%/-1.77%（89笔-1.58万）→ 闸门已实现（momentum_dead_zone_enabled）
 - 高置信档：板块≥4∧高度≥7 → 86.6%（67笔）→ 已实现为置信档位（12月验证期）
 - 个股动量：前20日涨幅 -0.274 → 追涨证伪，勿回头
-EOF
-ls -la /Users/xxwei/myspace/gupiao/backend/backtests/ | head -10
-__zcode_status=$?
-if [ "$__zcode_status" -eq 0 ]; then pwd -P > '/var/folders/1x/0r8rl8957q31yh0n9trs09nr0000gn/T/zcode-22428981-aa02-456b-bbb4-7e9c2330dfde-cwd'; fi
-exit "$__zcode_status"
+## 5 年长周期回测（2021-12-01 ~ 2026-11-27）
+
+| 脚本 | 作用 | 数据依赖 |
+|---|---|---|
+| fetch_5y.py | 补齐全市场 5 年前复权日线（腾讯源，断点续跑） | 输出 data/kline_cache_5y/、data/index_5y/ |
+| bt5y_engine.py | 逐日回放三战法 + 市场闸门统计 + 卖出配对（6通道首确认） | kline_cache_5y → bt5y/signals.csv |
+| bt5y_report.py | 生成总汇总/战法分类/环境归因三份 HTML + stats JSON | signals.csv → reports/bt5y_*.html |
+| validate_exit.py | 快速卖出模拟 vs 实盘 `_evaluate` 首确认日一致性校验（360 笔 100%） | kline_cache |
+| bt5y_bullrelax.py | 强市放宽卖出专项验证（7 个变体，只改卖出规则重跑配对） | signals.csv + kline_cache_5y → bt5y/bullrelax.csv |
+
+关键结论（详见 reports/bt5y_summary_20261130.html 与 STRATEGY_BOUNDARY.md 第七节）：
+
+- 洗盘反包唯一正期望（9945 笔 / 41.8% / +1.71% / 盈亏比 1.47）；强势续攻 -1.66%、涨停回调 -1.13%。
+- 炸板闸门 45% 阈值是负贡献：点火+动量 2113 笔 +3.32% → 叠加炸板后 1000 笔 +1.46%。
+- 当前线上配置 1000 笔 / 45.2% / +1.46% / 盈亏比 1.55，正期望但被过紧的炸板闸门压制。
+- 卖出纪律平均持有 5.3 天，浮盈回吐 11.3pp；趋势年份持有 20 日更优，弱市/2026 现行卖出更优。
+- **妖股模式去强制续攻**：旧（反包+强制续攻）21563 笔 -0.19% → 新（仅反包、无闸门）8310 笔 **+1.82%**。
+- **强市放宽卖出证伪**：关第3通道 +1.44%→+1.31%、再关第4通道 +0.99%、浮盈≥10%门槛 +1.37%，
+  仅 2022 年例外。`sell.bull_relax_enabled` 保留默认关。详见 STRATEGY_BOUNDARY.md 第八节。

@@ -33,6 +33,7 @@ class MarketScanState:
         self.last_times: list[str] = []
         self.filtered_out = 0
         self.filter_reasons: dict[str, int] = {}
+        self.turnover_filtered = 0   # 换手率上限剔除的候选数（信号质量过滤）
         # 行情实际对应的交易日：交易日=当日，休市/盘前=最近交易日
         self.scan_date: str | None = None
         self.scan_date_label: str | None = None
@@ -55,6 +56,7 @@ class MarketScanState:
                 "scanned": self.scanned,
                 "filtered_out": self.filtered_out,
                 "filter_reasons": dict(self.filter_reasons),
+                "turnover_filtered": self.turnover_filtered,
                 "signal_count": len(self.signals),
                 "last_times": list(self.last_times),
                 "scan_date": self.scan_date,
@@ -279,6 +281,18 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
         return []
 
     metrics = ds.enrich_market_metrics(code, hist, flows, names)
+    # 换手率上限（2026-11-30 五年回测）：换手>8% 的组胜率 33.1%/均 +0.40%，
+    # 明显劣于 ≤8% 组的 47.9%/+2.69%（分歧过大、承接差）。叠加大盘闸门后
+    # 胜率 45.2%→49.2% 且累计收益不降反升，故默认 8%。0=不过滤。
+    t_max = float((mfilter or {}).get("turnover_max", 0) or 0)
+    if t_max > 0 and metrics.get("turnover") is not None:
+        try:
+            if float(metrics["turnover"]) > t_max:
+                with state._lock:
+                    state.turnover_filtered += 1
+                return []
+        except (TypeError, ValueError):
+            pass
     # 换手率×量比四象限入场过滤（C1 温和放量反包=最差象限，回测 19% 胜率）
     if mfilter and mainwave.vp_combo_should_skip(metrics.get("turnover"),
                                                  metrics.get("volume_ratio"), mfilter):
@@ -530,6 +544,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
         with state._lock:
             state.candidates = len(codes)
             state.scanned = 0
+            state.turnover_filtered = 0
             state.filtered_out = len(raw_codes) - len(codes)
             state.filter_reasons = reasons
 
@@ -650,6 +665,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
             "scanned": state.scanned,
             "filtered_out": state.filtered_out,
             "filter_reasons": dict(state.filter_reasons),
+            "turnover_filtered": state.turnover_filtered,
             "signal_count": len(signals),
             "trigger_count": sum(1 for s in signals if s["stage"] == "trigger"),
             "watch_count": sum(1 for s in signals if s["stage"] == "watch"),

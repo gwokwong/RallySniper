@@ -614,6 +614,17 @@ def _strategy_wash_reversal(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any
     # 连板去重：昨日也是涨停则不是"首板反包"，跳过（避免连板中途刷屏）
     if idx >= 1 and _is_limit_up_close(d.iloc[idx - 1]):
         return {"hit": False, "reasons": []}
+    # 位置过滤（2026-11-30 五年回测，默认关）：反包日已在高位的信号胜率明显更差。
+    # 近10日累计涨幅≤gain10_max 且 距60日高点≤dist60h_max 才出信号。
+    # 闸门内样本：换手≤8% 后 49.2%/+2.18% → 再加位置 51.8%/+2.21%（笔数 -31%）。
+    if r.get("wash_pos_filter_enabled", False):
+        g10 = (close / float(d["close"].iloc[idx - 10]) - 1) * 100 if idx >= 10 else 0.0
+        hi60 = float(d["high"].iloc[max(0, idx - 59): idx + 1].max())
+        dist60 = (close / hi60 - 1) * 100 if hi60 > 0 else 0.0
+        if g10 > float(r.get("wash_gain10_max", 5.0)):
+            return {"hit": False, "reasons": []}
+        if dist60 > float(r.get("wash_dist60h_max", -10.0)):
+            return {"hit": False, "reasons": []}
     ma10 = float(cur["ma10"]) if pd.notna(cur.get("ma10")) else 0.0
     reasons = [
         f"{wash_date[5:]}洗盘大跌{min_pct:.1f}%（收{wash_close:.2f}）",

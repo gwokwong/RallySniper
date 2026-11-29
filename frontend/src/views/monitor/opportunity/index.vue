@@ -248,6 +248,9 @@ onMounted(loadData)
         <span v-if="snapshot.filtered_out" class="text-gray-500">
           已按板块/价格淘汰 {{ snapshot.filtered_out }} 只
         </span>
+        <span v-if="snapshot.turnover_filtered" class="text-gray-500">
+          换手率超限淘汰 {{ snapshot.turnover_filtered }} 只
+        </span>
       </div>
     </ElCard>
 
