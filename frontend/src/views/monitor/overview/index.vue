@@ -62,6 +62,21 @@
     </ElRow>
 
     <ElCard shadow="never" class="mb-4">
+      <div v-if="sentiment?.state" class="flex items-center justify-between flex-wrap gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-sm text-gray-500">情绪面板（{{ sentiment.date }}）</span>
+          <el-tag :type="sentimentTag(sentiment.state)" effect="dark">{{ sentiment.state }}</el-tag>
+          <el-tag type="info" size="small">仓位系数 ×{{ sentiment.coef }}（建议展示）</el-tag>
+          <span class="text-xs text-gray-400">
+            点火{{ sentiment.factors.premium ?? '--' }}%｜涨停{{ sentiment.factors.n_zt ?? '--' }}｜高度{{ sentiment.factors.max_streak ?? '--' }}板｜宽度{{ sentiment.factors.ad ?? '--' }}｜炸板{{ sentiment.factors.bomb_rate ?? '--' }}%｜跌停{{ sentiment.factors.ld ?? '--' }}｜放量{{ sentiment.factors.vol_chg ?? '--' }}%
+          </span>
+        </div>
+        <div class="text-xs text-gray-400">{{ sentiment.reasons?.[0] }}</div>
+      </div>
+      <div v-else class="text-xs text-gray-400">情绪面板：每日 15:18 收盘后生成（今日尚未生成时可手动扫描 ETF 页触发）</div>
+    </ElCard>
+
+    <ElCard shadow="never" class="mb-4">
       <template #header>
         <div class="flex items-center justify-between flex-wrap gap-2">
           <div class="flex items-center gap-2">
@@ -204,6 +219,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, Aim, TrendCharts, View, Warning } from '@element-plus/icons-vue'
 import { monitorApi } from '@/api/monitor'
+import type { SentimentPanel } from '@/api/monitor'
 
 const loading = ref(false)
 const scanning = ref(false)
@@ -311,7 +327,17 @@ async function handleScan() {
   }
 }
 
-onMounted(loadData)
+const sentiment = ref<SentimentPanel | null>(null)
+const sentimentTag = (st: string) =>
+  ({ 高潮期: 'danger', 发酵期: 'danger', 启动期: 'warning', 中性: 'info', 分歧期: 'warning', 退潮期: 'info', 冰点期: 'info' })[st] || 'info'
+const loadSentiment = async () => {
+  try {
+    sentiment.value = await monitorApi.sentimentPanel()
+  } catch {
+    sentiment.value = null
+  }
+}
+onMounted(() => { loadData(); loadSentiment() })
 </script>
 
 <style scoped>

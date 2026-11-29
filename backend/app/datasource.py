@@ -329,6 +329,12 @@ def spot_quote_map(codes: list[str] | set[str] | None = None,
             "total_cap": val(row, "总市值"),
             "pe_dynamic": val(row, "市盈率-动态"),
         }
+    # 量比合理性护栏：>30 视为源字段异常（2026-11-27 曾出现 86.96 的脏值——
+    # 某路径把快照累计量与日K均量按不同单位/进度混算），置空走回填，回填后仍超限则保持 None
+    for _q in out.values():
+        _vr = _q.get("volume_ratio")
+        if _vr is not None and (_vr <= 0 or _vr > 30):
+            _q["volume_ratio"] = None
     # 新浪源没有量比/换手率：用日K近5日均量补算（小批量标的，缓存后开销可控）
     eff = effective_trading_date()
     for code, q in out.items():
@@ -345,7 +351,9 @@ def spot_quote_map(codes: list[str] | set[str] | None = None,
             vols = hist["volume"].astype(float)
             avg = float(vols.tail(5).mean()) if len(vols) >= 5 else 0.0
             if q["volume_ratio"] is None and avg > 0 and q["volume"]:
-                q["volume_ratio"] = round(float(q["volume"]) / avg, 2)
+                _vr_bf = round(float(q["volume"]) / avg, 2)
+                if 0 < _vr_bf <= 30:  # 回填后仍超限（单位错位）则不采用
+                    q["volume_ratio"] = _vr_bf
         if q["turnover"] is None and "turnover" in hist.columns and len(hist) > 0:
             tv = hist["turnover"].iloc[-1]
             if pd.notna(tv):

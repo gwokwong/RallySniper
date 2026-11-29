@@ -241,6 +241,28 @@ export interface EtfSearchItem {
   turnover?: number | null
 }
 
+/** 情绪周期面板 */
+export interface SentimentPanel {
+  date: string
+  state: string
+  coef: number
+  reasons: string[]
+  factors: {
+    premium?: number
+    n_zt?: number
+    accel?: number
+    max_streak?: number
+    bomb_rate?: number | null
+    ld?: number
+    ad?: number
+    first_ratio?: number
+    prom_rate?: number
+    vol_chg?: number | null
+    mom5?: number | null
+  }
+  time?: string
+}
+
 export interface EtfStatus {
   enabled: boolean
   pool: EtfPoolItem[]
@@ -380,6 +402,9 @@ export const monitorApi = {
       params: { status, limit, strategy }
     }),
   signalOutcomesRun: () => request.post<SignalOutcomeSummary & { last_run: any }>({ url: '/api/signaloutcomes/run' }),
+
+  /** 情绪周期面板（六态标签+仓位系数，15:18 收盘推送） */
+  sentimentPanel: () => request.get<SentimentPanel>({ url: '/api/sentiment/panel' }),
 
   /** ETF 监控（S4 波动收缩突破，T+1 收盘确认口径） */
   etfStatus: () => request.get<EtfStatus>({ url: '/api/etf/status' }),
