@@ -294,9 +294,16 @@ def scan(push: bool = True) -> dict[str, Any]:
     for sig in signals:
         if sig["stage"] == "trigger" and sig["direction"] == "up" and cap > 0:
             amount = cap * tier_factor
+            try:
+                from . import sentimentwatch
+                sp = sentimentwatch.latest() or {}
+                sent_note = f"情绪面板：{sp.get('state', '--')}×{sp.get('coef', 1)}" if sp.get("state") else ""
+            except Exception:  # noqa: BLE001
+                sent_note = ""
             sig["alloc"] = {"tier_factor": tier_factor, "amount": round(amount, 0),
                             "shares": int(amount / sig["price"] // 100) * 100,
-                            "note": "T+1：信号收盘确认、次日可买；份额按整百取整"}
+                            "note": "T+1：信号收盘确认、次日可买；份额按整百取整"
+                                    + (f"；{sent_note}（建议展示层）" if sent_note else "")}
 
     if push:
         buy = [s for s in signals if s["stage"] == "trigger" and s["direction"] == "up"]

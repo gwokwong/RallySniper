@@ -14,7 +14,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from . import auctionwatch, datasource as ds, etfwatch, ignitionwatch, lanban, market_scan, notifications, notifier, patternwatch, replay, scanstore, signalstore, tdxwatch, wzqwatch
+from . import auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, market_scan, notifications, notifier, patternwatch, replay, scanstore, signalstore, tdxwatch, wzqwatch
 from . import sellwatch, yesterday
 import json
 
@@ -755,6 +755,17 @@ def _signal_eval_job() -> None:
         print(f"[scheduler] 信号结果回填失败: {exc}")
 
 
+def _sentiment_job() -> None:
+    """情绪面板（15:18，收盘数据后）：六态周期标签 + 仓位系数建议。"""
+    try:
+        if ds.market_status()["status"] == "closed":
+            return
+        r = sentimentwatch.push()
+        print(f"[scheduler] 情绪面板: {r.get('state')} ×{r.get('coef')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 情绪面板失败: {exc}")
+
+
 def _auction_job() -> None:
     """竞价承接扫描（9:26，集合竞价后开盘前）：持仓/标的池/ETF 量价分层处置指引。"""
     try:
@@ -1204,6 +1215,12 @@ def start() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(au_h), minute=int(au_m), timezone="Asia/Shanghai"),
                 id="auction_watch", max_instances=1, coalesce=True,
             )
+        sm_h, sm_m = "15", "18"
+        _scheduler.add_job(
+            _sentiment_job,
+            trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
+            id="sentiment_panel", max_instances=1, coalesce=True,
+        )
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")
         _scheduler.add_job(
             _daily_check_job,
@@ -1379,6 +1396,13 @@ def refresh() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(au_h), minute=int(au_m), timezone="Asia/Shanghai"),
                 id="auction_watch", max_instances=1, coalesce=True,
             )
+        if _scheduler.get_job("sentiment_panel"):
+            _scheduler.remove_job("sentiment_panel")
+        _scheduler.add_job(
+            _sentiment_job,
+            trigger=CronTrigger(hour=15, minute=18, timezone="Asia/Shanghai"),
+            id="sentiment_panel", max_instances=1, coalesce=True,
+        )
         if _scheduler.get_job("daily_check"):
             _scheduler.remove_job("daily_check")
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")

@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from . import (
-    analyzer, auctionwatch, datasource as ds, etfwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, tdxwatch, wzqwatch,
+    analyzer, auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, tdxwatch, wzqwatch,
     notifications, notifier as notifier_mod, scheduler, sellwatch, yesterday,
 )
 from .config import AppConfig, load_config, save_config, update_config
@@ -883,6 +883,14 @@ def etf_scan() -> dict[str, Any]:
 def etf_refresh() -> dict[str, Any]:
     """手动刷新 ETF K线缓存。"""
     return ok(etfwatch.refresh())
+
+
+# ----------------------------- 情绪面板 -----------------------------
+
+@app.get("/api/sentiment/panel")
+def sentiment_panel() -> dict[str, Any]:
+    """情绪周期面板（因子读数 + 六态标签 + 仓位系数）。"""
+    return ok(sentimentwatch.latest())
 
 
 # ----------------------------- 竞价承接 -----------------------------
