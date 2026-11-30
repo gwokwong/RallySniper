@@ -188,6 +188,9 @@ class ScanConfig(BaseModel):
     war_map_time: str = Field(default="09:25", description="盘前作战地图发送时点(HH:MM)：候选名单+生命线+昨日情绪背景")
     lunch_review_time: str = Field(default="11:35", description="午盘复盘发送时点(HH:MM)：上午板块红绿榜+点火读数+候选异动+持仓快照+午后展望")
     sentiment_panel_time: str = Field(default="15:18", description="市场情绪面板计算发送时点(HH:MM)：收盘后统计赚钱效应/连板高度/炸板率并归档")
+    tailpick_enabled: bool = Field(default=True, description="尾盘优选推荐开关（个股≤4只+ETF建议）")
+    tailpick_time: str = Field(default="14:35", description="尾盘优选计算推送时点(HH:MM)：14:35 开始算、14:40 前送达，赶在尾盘买入")
+    tailpick_plan_time: str = Field(default="15:38", description="明日候选推送时点(HH:MM)：盘后基于收盘数据预筛次日优选，提前一天通知")
     tdx_enabled: bool = Field(default=True, description="通达信指标日K预警（收盘后）：鬼手抄底（回测7-11月485次、次日开盘买胜率71.8%/均+5.82%）、"
                                                        "鬼手减仓（信号后5日均-2.50%的卖出预警）等；CCI超卖/金叉反弹触发过频不提醒")
     tdx_time: str = Field(default="15:15", description="通达信指标预警发送时点(HH:MM)：收盘后等K线刷新完成再扫描，用于次日操作")

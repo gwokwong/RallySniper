@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from . import (
-    analyzer, auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, stockflow, tdxwatch, wzqwatch,
+    analyzer, auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, stockflow, tailpick, tdxwatch, wzqwatch,
     notifications, notifier as notifier_mod, scheduler, sellwatch, version as version_mod, yesterday,
 )
 from .config import AppConfig, load_config, save_config, update_config
@@ -1036,6 +1036,17 @@ def etf_refresh() -> dict[str, Any]:
 def sentiment_panel() -> dict[str, Any]:
     """情绪周期面板（因子读数 + 六态标签 + 仓位系数）。"""
     return ok(sentimentwatch.latest())
+
+
+@app.get("/api/tailpick")
+def tailpick_latest(refresh: bool = False) -> dict[str, Any]:
+    """尾盘优选结果（14:35 / 15:38 任务落盘）。
+
+    refresh=true：立即重新计算并推送（调试/手动触发用，盘后返回无候选）。
+    """
+    if refresh:
+        return ok(tailpick.push("手动"))
+    return ok(tailpick.latest() or {"date": None, "stocks": [], "etf": {"buy": [], "dip": [], "review": []}})
 
 
 # ----------------------------- 竞价承接 -----------------------------

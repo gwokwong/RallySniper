@@ -803,6 +803,19 @@ def _sentiment_job() -> None:
         print(f"[scheduler] 情绪面板失败: {exc}")
 
 
+def _tailpick_job(label: str = "尾盘") -> None:
+    """尾盘优选（14:35 / 15:38 明日候选版）：≤4 只个股 + ETF 建议，邮件推送。"""
+    try:
+        from . import tailpick
+        r = tailpick.push(label)
+        if r.get("success"):
+            print(f"[scheduler] {label}优选: {len(r.get('stocks') or [])} 只已推送")
+        else:
+            print(f"[scheduler] {label}优选: {r.get('reason')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] {label}优选失败: {exc}")
+
+
 def _auction_job() -> None:
     """竞价承接扫描（9:26，集合竞价后开盘前）：持仓/标的池/ETF 量价分层处置指引。"""
     try:
@@ -1415,6 +1428,19 @@ def start() -> dict[str, Any]:
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
         )
+        if getattr(cfg.scan, "tailpick_enabled", True):
+            tp_h, tp_m = cfg.scan.tailpick_time.split(":")
+            _scheduler.add_job(
+                _tailpick_job, args=["尾盘"],
+                trigger=CronTrigger(hour=int(tp_h), minute=int(tp_m), timezone="Asia/Shanghai"),
+                id="tailpick", max_instances=1, coalesce=True,
+            )
+            pl_h, pl_m = cfg.scan.tailpick_plan_time.split(":")
+            _scheduler.add_job(
+                _tailpick_job, args=["明日候选"],
+                trigger=CronTrigger(hour=int(pl_h), minute=int(pl_m), timezone="Asia/Shanghai"),
+                id="tailpick_plan", max_instances=1, coalesce=True,
+            )
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")
         _scheduler.add_job(
             _daily_check_job,
@@ -1638,6 +1664,23 @@ def refresh() -> dict[str, Any]:
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
         )
+        if getattr(cfg.scan, "tailpick_enabled", True):
+            if _scheduler.get_job("tailpick"):
+                _scheduler.remove_job("tailpick")
+            tp_h, tp_m = cfg.scan.tailpick_time.split(":")
+            _scheduler.add_job(
+                _tailpick_job, args=["尾盘"],
+                trigger=CronTrigger(hour=int(tp_h), minute=int(tp_m), timezone="Asia/Shanghai"),
+                id="tailpick", max_instances=1, coalesce=True,
+            )
+            if _scheduler.get_job("tailpick_plan"):
+                _scheduler.remove_job("tailpick_plan")
+            pl_h, pl_m = cfg.scan.tailpick_plan_time.split(":")
+            _scheduler.add_job(
+                _tailpick_job, args=["明日候选"],
+                trigger=CronTrigger(hour=int(pl_h), minute=int(pl_m), timezone="Asia/Shanghai"),
+                id="tailpick_plan", max_instances=1, coalesce=True,
+            )
         if _scheduler.get_job("daily_check"):
             _scheduler.remove_job("daily_check")
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")
