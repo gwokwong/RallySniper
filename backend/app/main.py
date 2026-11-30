@@ -722,31 +722,22 @@ def lanban_candidates() -> dict[str, Any]:
 
 @app.get("/api/positions/plan")
 def positions_plan() -> dict[str, Any]:
-    """持仓操作纪律卡：每只持仓的关键价位 + 四条纪律。"""
+    """持仓操作纪律卡：每只持仓的关键价位 + 四条纪律。
+
+    逐只 try/except：单只计算失败（如数据缺失）只降级为 error 卡，不挂整页。
+    曾有 ZeroDivisionError（持仓未登记成本）打挂整页的线上事故。
+    """
     cfg_v = load_config()
     out = []
     for h in cfg_v.holdings:
         if not (len(h) == 6 and h.isdigit()):
             continue
         cost = cfg_v.holding_costs.get(h)
-        card = sellwatch.position_plan(h, float(cost or 0))
-        if card.get("success"):
-            out.append(card)
-        else:
-            out.append({"code": h, "success": False, "error": card.get("error")})
-    return ok({"plans": out, "time": datetime.now().isoformat(timespec="seconds")})
-
-
-@app.get("/api/positions/plan")
-def positions_plan() -> dict[str, Any]:
-    """持仓操作纪律卡：每只持仓的关键价位 + 四条纪律。"""
-    cfg_v = load_config()
-    out = []
-    for h in cfg_v.holdings:
-        if not (len(h) == 6 and h.isdigit()):
-            continue
-        cost = cfg_v.holding_costs.get(h)
-        out.append(sellwatch.position_plan(h, float(cost or 0)))
+        try:
+            out.append(sellwatch.position_plan(h, float(cost or 0)))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[positions] 纪律卡 {h} 计算失败: {exc}")
+            out.append({"code": h, "success": False, "error": f"计算失败: {exc}"})
     return ok({"plans": out, "time": datetime.now().isoformat(timespec="seconds")})
 
 

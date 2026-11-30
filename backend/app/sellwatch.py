@@ -513,9 +513,10 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
     recent_lu = [dt[j][5:] for j in range(max(0, last - 19), last + 1) if bool(sealed.iloc[j])]
     pnl_pct = round((float(c.iloc[last]) / cost - 1) * 100, 2) if cost else None
     soft_stop = confirm_close or ma10
+    # 成本未登记时不得除零（线上 2026-12-01 实测 ZeroDivisionError 挂整页）
+    soft_pct = f"（约 {(soft_stop / cost - 1) * 100:+.1f}%）" if cost else "（未登记成本，盈亏比例未知）"
     rules = [
-        f"收盘跌破 {soft_stop}（{'最近涨停确认价' if confirm_close else 'MA10'}）→ 当日减仓/离场"
-        f"（约 {(soft_stop / cost - 1) * 100:+.1f}%）",
+        f"收盘跌破 {soft_stop}（{'最近涨停确认价' if confirm_close else 'MA10'}）→ 当日减仓/离场{soft_pct}",
         "盘中急跌≥8% 或 尾盘破MA10跌5% → 卖出通道自动预警，按纪律执行",
         (f"5个交易日验证期（至 {expiry}）：未突破 {high20}（20日高）→ 兑现/离场"
          if expiry else "5个交易日验证期内未突破 20日高 → 兑现/离场"),
