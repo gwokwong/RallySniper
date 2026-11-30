@@ -508,9 +508,10 @@ class EtfConfig(BaseModel):
                                           description="盘中冰点快报（14:40）：用实时价近似 z20/5日涨幅，双确认即推送"
                                                       "「盘中冰点（收盘复核为准）」——2026-11-26 14:40 该提醒可覆盖科创50/半导体/电网设备/黄金四只冰点")
     freeze_intraday_time: str = Field(default="14:40", description="盘中冰点快报时点(HH:MM，仅交易时段)", pattern=r"^\d{1,2}:\d{2}$")
-    preconfirm_enabled: bool = Field(default=True,
-                                     description="收盘前预确认提醒（14:45）：预告今晚大概率确认的买入/卖出，"
-                                                 "明日开盘前就有预案；只预告不执行，仍以 15:20 收盘复核为准")
+    preconfirm_enabled: bool = Field(default=False,
+                                     description="独立预确认邮件开关（14:45）。ETF 预确认口径已并入 14:35 尾盘优选邮件"
+                                                 "同封推送（资金分口径∪预确认口径去重合并），默认停发独立邮件；"
+                                                 "如需恢复单独 14:45 提醒可开启")
     preconfirm_time: str = Field(default="14:45", description="预确认提醒时点(HH:MM，仅交易时段)", pattern=r"^\d{1,2}:\d{2}$")
     intraday_enabled: bool = Field(default=True,
                                    description="ETF 盘中预警（每5分钟）：持仓标的盘中跌破中轨→卖出预警（当日可卖，高价值）；"

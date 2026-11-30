@@ -10,8 +10,8 @@ B. 个股异动取数路径（曾为 6 只自选拉全市场 5580 行）
   5) watchlist_only 时按码取行情，不触发全市场快照
   6) 全市场路径结果上限 200 条
   7) 按码快照缺量比/换手/涨速时不抛异常
-C. 预确认接通（etf_preconfirm 曾是孤儿函数）
-  8) start 与 refresh 任务表都含 etf_preconfirm 且集合一致
+C. 预确认接通（etf_preconfirm 曾是孤儿函数；2026-12-01 起并入尾盘优选邮件）
+  8) preconfirm 默认停发，注册由 preconfirm_enabled 门控
   9) silent=True 只算不推
  10) etf 未启用时返回 error 而非抛异常
 D. 时点可配
@@ -190,8 +190,10 @@ def grab(fn: str) -> str:
 
 S, R = grab("start"), grab("refresh")
 ids = lambda t: set(re.findall(r'id="([a-z0-9_]+)"', t))
-check("start 含 etf_preconfirm", "etf_preconfirm" in ids(S))
-check("refresh 含 etf_preconfirm", "etf_preconfirm" in ids(R))
+# 2026-12-01 起 ETF 预确认并入 14:35 尾盘优选邮件，独立 14:45 邮件默认停发
+check("preconfirm 默认停发（并入尾盘优选邮件）", default_config().etf.preconfirm_enabled is False)
+check("preconfirm 注册由 preconfirm_enabled 门控",
+      "preconfirm_enabled" in S and "preconfirm_enabled" in R)
 check("start/refresh 任务集合一致", ids(S) == ids(R), str(ids(S) ^ ids(R)))
 
 # 9) silent 模式不推送

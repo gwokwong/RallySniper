@@ -13,8 +13,12 @@
    非ST非北交所），按信号强度+量能排序，最多 4 只；
 2. 技术补位：不足 4 只时从全市场快照按「3-5%+≤50元+量比」补，
    明确标注「技术补位·裸档负期望」；
-3. ETF 建议：可买入（中轨上、资金分≥60、未追高）/ 抄底（下轨区、
-   资金分≥55）/ 持仓复核（跌破中轨）。
+3. ETF 建议（并入同一封邮件，不再单独发 14:45 预确认邮件）：
+   - 资金分口径：可买入（中轨上、资金分≥60、未追高）/ 抄底（下轨区、
+     资金分≥55）/ 持仓复核（跌破中轨）；
+   - 预确认口径（交易时段并入）：现价≥上轨→收盘守住今晚确认买入、
+     持仓现价<中轨→收盘不收回今晚确认卖出、±0.5% 临界观察。
+   两口径按代码去重合并，重复的只保留一条并合并备注。
 
 数据源全部复用现有模块：tdxwatch.latest_signals（15:14 已算好全市场）、
 ds.spot_quote_map（腾讯批量按码，含量比/换手）、ds.stock_spot（全市场快照，
@@ -259,6 +263,34 @@ def etf_advice() -> dict[str, list[dict[str, Any]]]:
     return {"buy": buy[:4], "dip": dip[:4], "review": review[:4]}
 
 
+def _etf_pre() -> dict[str, list]:
+    """预确认口径（上轨/中轨确认预告）：静默计算并入尾盘邮件，不单独推送。
+
+    原来是 14:45 独立邮件（etfwatch.etf_preconfirm），用户要求并入同一封
+    尾盘优选邮件——提前 10 分钟拿到同样的预告，少收一封邮件。
+    silent=True 只算不推；页面预览 GET /api/etf/preconfirm 不受影响。
+    """
+    try:
+        from . import etfwatch
+        r = etfwatch.etf_preconfirm(silent=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[tailpick] ETF 预确认计算失败: {exc}")
+        return {"buy": [], "sell": [], "near": []}
+    if not r.get("success"):
+        return {"buy": [], "sell": [], "near": []}
+    return {"buy": list(r.get("buy") or []), "sell": list(r.get("sell") or []),
+            "near": list(r.get("near") or [])}
+
+
+def _trading() -> bool:
+    """仅交易时段并入预确认口径——15:38 明日候选邮件在收盘后发，
+    「若收盘守住」的措辞已失效，且 15:20 收盘复核邮件已有最终信号。"""
+    try:
+        return ds.market_status()["status"] == "trading"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def compose(label: str) -> dict[str, Any] | None:
     """合成推荐结果（不推送）。返回 None 表示无可发内容。"""
     today = ds.effective_trading_date()["date"]
@@ -272,49 +304,96 @@ def compose(label: str) -> dict[str, Any] | None:
         picked += tech[:need]
         if tech[:need]:
             tech_note = f"\n（其中 {need} 只为技术补位：裸 3-5% 档无策略命中，回测 T+1 中位 -0.09%，仅作观察）"
-    if not picked:
-        return None
     etf = etf_advice()
+    pre = _etf_pre() if _trading() else {"buy": [], "sell": [], "near": []}
+    # 修复：无个股候选但 ETF 有建议时也要发——原来直接 return None 会把
+    # ETF 尾盘建议整段吞掉（用户以为"今天没有建议"）。
+    if not picked:
+        has_etf = bool(etf["buy"] or etf["dip"] or etf["review"]
+                       or pre["buy"] or pre["sell"] or pre["near"])
+        if not has_etf:
+            return None
+        tech_note = ""
     return {"date": today, "label": label, "stocks": picked,
-            "tech_note": tech_note, "etf": etf}
+            "tech_note": tech_note, "etf": etf, "etf_pre": pre}
 
 
 def push(label: str = "尾盘") -> dict[str, Any]:
-    """计算 + 推送 + 落盘。"""
+    """计算 + 推送 + 落盘。个股与 ETF 建议合并为一封邮件。"""
     cfg = load_config()
     r = compose(label)
     if not r:
         return {"success": False, "reason": "无候选"}
     stocks, etf = r["stocks"], r["etf"]
-    title = f"【{label}优选 {r['date']}】个股 {len(stocks)} 只 / ETF 买 {len(etf['buy'])} 抄底 {len(etf['dip'])}"
-    body = f"\n【个股优选（最多 {TAILPICK_N} 只）】{r['tech_note']}"
-    for s in stocks:
-        pool_tag = "" if s["pool"] == "strategy" else "·技术补位"
-        body += (f"\n- {s['name']}({s['code']}) 现价 {s['price']}（{s['pct']:+.2f}%）"
-                 f"｜信号 {s['signal']}"
-                 + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
-                 + f"｜成交额 {s['amount_yi']}亿"
-                 + (f"｜量比 {s['vr']:.1f}" if s.get("vr") else "")
-                 + pool_tag)
-    body += "\n\n回测警示：裸涨幅档尾盘买入为负期望，以上以策略命中为主；信号收盘确认、次日执行。"
+    pre = r.get("etf_pre") or {"buy": [], "sell": [], "near": []}
 
-    if etf["buy"]:
-        body += "\n\n【ETF·可买入】"
-        body += "".join(f"\n- {x['name']}({x['code']}) {x['price']:.3f}"
-                        f"｜资金分 {x['score']:g}"
-                        + (f"｜主力净流入 {x['net_in_yi']:.1f}亿" if x.get("net_in_yi") is not None else "")
-                        + f"｜{x['note']}" for x in etf["buy"])
-    if etf["dip"]:
-        body += "\n\n【ETF·抄底观察（分批，勿一次打满）】"
-        body += "".join(f"\n- {x['name']}({x['code']}) {x['price']:.3f}（{x['pct']:+.2f}%）｜{x['note']}"
-                        for x in etf["dip"])
-    if etf["review"]:
-        body += "\n\n【持仓 ETF 复核】"
-        body += "".join(f"\n- {x['name']}({x['code']}) {x['price']:.3f}｜{x['note']}"
-                        for x in etf["review"])
-    if not (etf["buy"] or etf["dip"] or etf["review"]):
+    # --- ETF 两口径去重合并：资金分口径（etf_advice）∪ 预确认口径（etf_pre）---
+    pre_buy = {t[0]: t for t in (pre.get("buy") or [])}      # (code, name, live, up)
+    pre_sell = {t[0]: t for t in (pre.get("sell") or [])}    # (code, name, live, mid)
+    pre_near = {t[0]: t for t in (pre.get("near") or [])}    # (code, name, live, mid, up)
+
+    buy_lines: list[str] = []
+    for x in etf["buy"]:
+        note = x["note"]
+        pb = pre_buy.pop(x["code"], None)
+        if pb:
+            note += f"；且已站上上轨{pb[3]:.3f}（收盘守住→今晚确认买入，明日执行）"
+        pre_near.pop(x["code"], None)
+        buy_lines.append(
+            f"- {x['name']}({x['code']}) {x['price']:.3f}"
+            f"｜资金分 {x['score']:g}"
+            + (f"｜主力净流入 {x['net_in_yi']:.1f}亿" if x.get("net_in_yi") is not None else "")
+            + f"｜{note}")
+    for c, n, p, u in pre_buy.values():
+        buy_lines.append(f"- {n}({c}) {p:.3f}｜现价≥上轨{u:.3f}，"
+                         "收盘守住→今晚确认买入（明日执行）")
+
+    dip_lines = []
+    for x in etf["dip"]:
+        pre_near.pop(x["code"], None)
+        dip_lines.append(f"- {x['name']}({x['code']}) {x['price']:.3f}（{x['pct']:+.2f}%）｜{x['note']}")
+
+    rev_lines: list[str] = []
+    for x in etf["review"]:
+        note = x["note"]
+        ps = pre_sell.pop(x["code"], None)
+        if ps:
+            note += "；收盘不收回→今晚确认卖出"
+        pre_near.pop(x["code"], None)
+        rev_lines.append(f"- {x['name']}({x['code']}) {x['price']:.3f}｜{note}")
+    for c, n, p, m in pre_sell.values():
+        rev_lines.append(f"- {n}({c}) 现价{p:.3f}＜中轨{m:.3f}，收盘不收回→今晚确认卖出")
+
+    near_lines = [f"- {n}({c}) {p:.3f}｜中轨{m:.3f}/上轨{u:.3f}（±0.5% 临界，收盘定方向）"
+                  for c, n, p, m, u in pre_near.values()]
+
+    title = (f"【{label}优选 {r['date']}】个股 {len(stocks)} 只 / "
+             f"ETF 买 {len(buy_lines)} 抄底 {len(dip_lines)} "
+             f"复核 {len(rev_lines)} 临界 {len(near_lines)}")
+    body = ""
+    if stocks:
+        body += f"\n【个股优选（最多 {TAILPICK_N} 只）】{r['tech_note']}"
+        for s in stocks:
+            pool_tag = "" if s["pool"] == "strategy" else "·技术补位"
+            body += (f"\n- {s['name']}({s['code']}) 现价 {s['price']}（{s['pct']:+.2f}%）"
+                     f"｜信号 {s['signal']}"
+                     + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
+                     + f"｜成交额 {s['amount_yi']}亿"
+                     + (f"｜量比 {s['vr']:.1f}" if s.get("vr") else "")
+                     + pool_tag)
+        body += "\n\n回测警示：裸涨幅档尾盘买入为负期望，以上以策略命中为主；信号收盘确认、次日执行。"
+
+    if buy_lines:
+        body += "\n\n【ETF·可买入】" + "".join(f"\n{l}" for l in buy_lines)
+    if dip_lines:
+        body += "\n\n【ETF·抄底观察（分批，勿一次打满）】" + "".join(f"\n{l}" for l in dip_lines)
+    if rev_lines:
+        body += "\n\n【持仓 ETF 复核】" + "".join(f"\n{l}" for l in rev_lines)
+    if near_lines:
+        body += "\n\n【ETF·临界观察】" + "".join(f"\n{l}" for l in near_lines)
+    if not (buy_lines or dip_lines or rev_lines or near_lines):
         body += "\n\n【ETF】池内暂无可买入/抄底建议。"
-    body += "\n\n尾盘买入≈收盘价成交；试错日仓位按 1/4 执行；不构成投资建议。"
+    body += "\n\n尾盘买入≈收盘价成交；试错日仓位按 1/4 执行；ETF 确认口径以 15:20 收盘复核为准；不构成投资建议。"
 
     try:
         notifications.add(title, body, [], kind="market")
@@ -327,6 +406,7 @@ def push(label: str = "尾盘") -> dict[str, Any]:
     try:
         import os
         out = {"date": r["date"], "label": label, "stocks": stocks, "etf": etf,
+               "etf_pre": pre,
                "pushed_at": datetime.now().isoformat(timespec="seconds")}
         tmp = STATE_DIR / f"tailpick_{r['date']}.json.tmp"
         tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
