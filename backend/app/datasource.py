@@ -571,26 +571,36 @@ def sector_fund_flow(ttl: int = 120) -> pd.DataFrame | None:
     return cache.get_or_fetch("sector_fund_flow", ttl, fetch)
 
 
-def industry_boards(ttl: int = 60) -> pd.DataFrame | None:
-    """行业板块行情。"""
-    def fetch() -> pd.DataFrame | None:
-        found = find_function("stock_board_industry_name_em", "stock_board_industry_name_ths")
-        if not found:
-            return None
-        return _safe_call(found[0])
+def _board_any(*names: str) -> pd.DataFrame | None:
+    """按优先级依次尝试板块接口，返回第一个非空结果。
 
-    return cache.get_or_fetch("industry_boards", ttl, fetch)
+    旧写法 ``find_function("a", "b")`` 只取第一个**存在**的函数：东财在就一直用东财，
+    一旦限流就直接返回空，同花顺兜底永远不会被调用——板块页在东财限流时长期空白。
+    """
+    for name in names:
+        found = find_function(name)
+        if not found:
+            continue
+        df = _safe_call(found[0])
+        if df is not None and not df.empty:
+            return df
+    return None
+
+
+def industry_boards(ttl: int = 60) -> pd.DataFrame | None:
+    """行业板块行情。东财 → 同花顺汇总（后者有涨跌幅/上涨家数/领涨股，但无板块代码与换手率）。"""
+    return cache.get_or_fetch(
+        "industry_boards", ttl,
+        lambda: _board_any("stock_board_industry_name_em", "stock_board_industry_summary_ths"),
+    )
 
 
 def concept_boards(ttl: int = 60) -> pd.DataFrame | None:
-    """概念板块行情。"""
-    def fetch() -> pd.DataFrame | None:
-        found = find_function("stock_board_concept_name_em", "stock_board_concept_name_ths")
-        if not found:
-            return None
-        return _safe_call(found[0])
-
-    return cache.get_or_fetch("concept_boards", ttl, fetch)
+    """概念板块行情。仅东财（同花顺概念汇总接口在本机会长时间无响应，不作兜底）。"""
+    return cache.get_or_fetch(
+        "concept_boards", ttl,
+        lambda: _board_any("stock_board_concept_name_em"),
+    )
 
 
 def board_change_detail(ttl: int = 60) -> pd.DataFrame | None:
@@ -2010,15 +2020,38 @@ def etf_minute_vwap(code: str, ttl: int = 60) -> dict[str, Any] | None:
     key = f"etf_vwap_{code}"
 
     def fetch() -> dict[str, Any] | None:
+        today = datetime.now().strftime("%Y-%m-%d")
+        # 1) 东财5分钟K（限流时 None）
         try:
             ak = get_ak()
-            today = datetime.now().strftime("%Y-%m-%d")
             df = _safe_call(ak.fund_etf_hist_min_em, code, period="5")
+            if df is not None and not df.empty:
+                r = vwap_from_bars(df, today)
+                if r:
+                    r["source"] = "eastmoney"
+                    return r
         except Exception as exc:  # noqa: BLE001
-            print(f"[datasource] etf_minute_vwap {code} 失败: {str(exc)[:60]}")
+            print(f"[datasource] etf_minute_vwap 东财失败 {code}: {str(exc)[:60]}")
+        # 2) 腾讯 mkline 兜底（不受东财限流影响）
+        try:
+            import urllib.request as _u
+            sym = _etf_symbol_sina(code)
+            url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={sym},m5,,80"
+            raw = _u.urlopen(url, timeout=8).read().decode("utf-8", "ignore")
+            data = json.loads(raw).get("data", {}).get(sym, {}).get("m5") or []
+            def _t(ts: str) -> str:
+                ts = str(ts).replace("/", "-")
+                return ts if "-" in ts else f"{ts[:4]}-{ts[4:6]}-{ts[6:8]} {ts[8:10]}:{ts[10:12]}"
+            rows = [{"时间": _t(b[0]), "收盘": float(b[2]),
+                     "成交量": float(b[5])} for b in data if len(b) >= 6]
+            if not rows:
+                return None
+            r = vwap_from_bars(pd.DataFrame(rows), today)
+            if r:
+                r["source"] = "tencent"
+            return r
+        except Exception as exc:  # noqa: BLE001
+            print(f"[datasource] etf_minute_vwap 腾讯兜底失败 {code}: {str(exc)[:60]}")
             return None
-        if df is None or df.empty:
-            return None
-        return vwap_from_bars(df, today)
 
     return cache.get_or_fetch(key, ttl, fetch)

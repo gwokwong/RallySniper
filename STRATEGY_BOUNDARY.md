@@ -604,4 +604,50 @@
 
 ---
 
+## 十五、能力可用性审计（2026-11-30 晚，v2.0.8）
+
+口径再进一步：第十四节问"会不会挂"，本节问**"写了到底有没有在用"**。上一轮之后发现，
+最危险的不再是异常，而是三类**不报错的失效**：
+
+| 形态 | 表现 | 用户感受 |
+|---|---|---|
+| 有实现没人调 | `etf_preconfirm()` 写了 66 行，无调度、无接口、无入口 | 功能不存在 |
+| 有调用没方法 | 页面调 `monitorApi.stockAnomalies()`，`monitor.ts` 里没这个键 | 页面永远空，`catch` 吞掉 TypeError |
+| 有兜底源但逻辑不去试 | `find_function("a","b")` 只取第一个**存在**的函数 | 东财一限流，板块页**永久空白** |
+
+### 15.1 修掉的 11 处
+
+| # | 问题 | 实测证据 | 处理 |
+|---|---|---|---|
+| 1 | 三个页面调 7 个不存在的 API 方法 | `monitor.ts` 68 个方法中无 `anomal/tiger/limitUp/sectors/stockChanges`；`stock`/`sector`/`dragon-tiger` 页共 7 处调用 | 按后端签名补回方法 + `Signal` 类型；前端类型错误 59→45 |
+| 2 | 资金异动把**全单净额**标成「主力净流入」 | 东财不通时走同花顺，列只有 `流入资金/流出资金/净额`（含中小单）；`analyzer.py` 文案直接写"主力" | 新增四档优先 `_fund_from_four_tier`（东财 `PRIME_INFLOW`）；降级时文案改「主动净流入」+ `flow_source` 标记 |
+| 3 | 四档可用但筛完为空会**降级重算** | 同一页面在两种口径间来回跳，用户无法判断数字含义 | 四档只要能取到数据就不降级（`if flows:` 判断的是原始结果而非筛后结果） |
+| 4 | 一字板净占比失真 | 000158 常山北明一字板成交仅 1.33 亿、主力净流入 1.08 亿 → 占比 **81%**，不代表扫货强度 | `price==high==low` 时标 `sealed=True`，前端弱化占比展示 |
+| 5 | `etf_preconfirm` 是孤儿函数 | 66 行实现，`grep` 全仓无调度/接口/前端引用 | 加 14:45 调度（`preconfirm_enabled/preconfirm_time` 可配）+ `GET /api/etf/preconfirm`（`silent` 只预览不发信）+ ETF 页「收盘预确认」卡片 |
+| 6 | 为 6 只自选拉全市场 5580 行 | `stock-anomalies` 冷启 **10.5s**（东财限流时走同花顺 70 页分页） | `watchlist_only` 时改按码取（`spot_quote_map`）→ **0.27s**；涨速维度缺失、振幅用 high/low/pre_close 自算 |
+| 7 | 旧资金链路 105 页爬取 | `individual_fund_flow` 实测 **17.3s**（同花顺逐页） | 不再是主路径（仅降级用）；`fund-anomalies` 17.9s → **0.28s** |
+| 8 | 全市场异动返回 2110 条无上限 | 响应体 MB 级，页面无法展示 | 截断 200 条 |
+| 9 | 板块兜底逻辑从不生效 | 东财限流时 `industry_boards` 直接返回空，同花顺兜底永不被调用；板块页 **354→0 条** | 新增 `_board_any()` 按序尝试；行业板块回退 `stock_board_industry_summary_ths`（90 行，0.63s，含涨跌幅/涨跌家数/领涨股） |
+| 10 | `sector_board_overview` 不返回 `leader_pct` | 页面模板在用该字段，领涨股涨幅列**永远空白** | 补字段；顺带把逐行 `_to_float` 提到循环外（90 行重算 90 次） |
+| 11 | `flow_amt_yi` 绕过 `_f()` | 注入 `inf` 后直接输出 `inf`（robust 套件抓到） | 统一走 `_f()`，顺带消除 `fl["amount"]` 的 KeyError |
+
+附带：`sentiment_panel` 时点原在两处硬编码 `"15","18"`，改为 `cfg.scan.sentiment_panel_time`（两处都读配置）；
+启动后 20 秒后台预热标的池日K（`_warm_caches`），首个页面打开不再等按码拉取（6 只 3.7s）。
+
+### 15.2 验证
+
+- 14 套 **573 项**回归全绿（新增 `test_regression_20261130_polish.py` 30 项）。
+- 接口实测：`stock-anomalies` 0.16s/1 条、`sector-anomalies` 1.54s/44 条、`sectors` 90 条、
+  `fund-anomalies` 0.28s/3 条、`preconfirm` buy 3/sell 1、`overview` 4.0s（原 21.2s）。
+
+### 15.3 已知边界（未修）
+
+- **概念板块无兜底**：`stock_board_concept_summary_ths` 在本机会长时间无响应（实测命令被 SIGTERM），
+  故概念板块在东财限流时为空。行业板块已可用。
+- **`leader_pct` 在同花顺口径下可能为 0**：该源有「领涨股-涨跌幅」列，但个别板块给空值。
+- **资金层仍无回测**：四档口径只有当日快照，历史分档净额拿不到（见第三节定位声明）。
+- **`VERSION` 曾落后 4 个提交**（`625c1a56`→`421ebded` 均未 bump），本次一并补到 `2.0.8`。
+
+---
+
 详细逐笔数据与图表见 `reports/` 目录下的历史 HTML 报告；回测脚本口径约定见 `backend/backtests/README.md`。

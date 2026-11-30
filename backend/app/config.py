@@ -187,6 +187,7 @@ class ScanConfig(BaseModel):
                                                   "秒级tick需websocket数据源")
     war_map_time: str = Field(default="09:25", description="盘前作战地图发送时点(HH:MM)：候选名单+生命线+昨日情绪背景")
     lunch_review_time: str = Field(default="11:35", description="午盘复盘发送时点(HH:MM)：上午板块红绿榜+点火读数+候选异动+持仓快照+午后展望")
+    sentiment_panel_time: str = Field(default="15:18", description="市场情绪面板计算发送时点(HH:MM)：收盘后统计赚钱效应/连板高度/炸板率并归档")
     tdx_enabled: bool = Field(default=True, description="通达信指标日K预警（收盘后）：鬼手抄底（回测7-11月485次、次日开盘买胜率71.8%/均+5.82%）、"
                                                        "鬼手减仓（信号后5日均-2.50%的卖出预警）等；CCI超卖/金叉反弹触发过频不提醒")
     tdx_time: str = Field(default="15:15", description="通达信指标预警发送时点(HH:MM)：收盘后等K线刷新完成再扫描，用于次日操作")
@@ -484,6 +485,8 @@ class EtfConfig(BaseModel):
     safe_asset: str = Field(default="cash", description="空仓去处：cash=持币，或货币/国债ETF代码（回测未胜出现金，字段保留）")
     etf_holdings: list[str] = Field(default_factory=list,
                                     description="手动登记的 ETF 持仓（代码列表）——盘中跌破中轨卖出预警只对登记持仓生效")
+    etf_costs: dict[str, float] = Field(default_factory=dict,
+                                        description="ETF 持仓成本 {code: 买入价}——浮盈显示与试错纪律按此计算")
     squeeze_enabled: bool = Field(default=True,
                                   description="S4 波动收缩突破（主策略）：布林带宽 squeeze 后放量突破上轨买入，跌回中轨卖出")
     trend_enabled: bool = Field(default=False, description="S1 趋势 MA20 生命线（回测不稳健，默认关）")
@@ -502,6 +505,10 @@ class EtfConfig(BaseModel):
                                           description="盘中冰点快报（14:40）：用实时价近似 z20/5日涨幅，双确认即推送"
                                                       "「盘中冰点（收盘复核为准）」——2026-11-26 14:40 该提醒可覆盖科创50/半导体/电网设备/黄金四只冰点")
     freeze_intraday_time: str = Field(default="14:40", description="盘中冰点快报时点(HH:MM，仅交易时段)", pattern=r"^\d{1,2}:\d{2}$")
+    preconfirm_enabled: bool = Field(default=True,
+                                     description="收盘前预确认提醒（14:45）：预告今晚大概率确认的买入/卖出，"
+                                                 "明日开盘前就有预案；只预告不执行，仍以 15:20 收盘复核为准")
+    preconfirm_time: str = Field(default="14:45", description="预确认提醒时点(HH:MM，仅交易时段)", pattern=r"^\d{1,2}:\d{2}$")
     intraday_enabled: bool = Field(default=True,
                                    description="ETF 盘中预警（每5分钟）：持仓标的盘中跌破中轨→卖出预警（当日可卖，高价值）；"
                                                "未持仓标的盘中触及突破位→买入预警（当日买入T+1次日起可卖）。"

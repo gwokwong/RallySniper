@@ -546,6 +546,8 @@ def status() -> dict[str, Any]:
         last_px = float(df["close"].iloc[-1]) if df is not None else None
         last_dt = str(df["date"].iloc[-1])[:10] if df is not None else None
         in_pos = bool(st.get("in_position")) or code in held_all
+        # 成本优先级：手动登记(etf_costs) > 纸面 entry_price（系统信号买入）
+        entry_px = (cfg.etf.etf_costs or {}).get(code) or st.get("entry_price")
         flags = {}
         if df is not None:
             r = _eval_item(code, it.name, df, today, ec, in_pos)
@@ -556,10 +558,10 @@ def status() -> dict[str, Any]:
         pool.append({
             "code": code, "name": it.name, "price": last_px, "date": last_dt,
             "in_position": in_pos,
-            "entry_date": st.get("entry_date"), "entry_price": st.get("entry_price"),
+            "entry_date": st.get("entry_date"), "entry_price": entry_px,
             "life_line": st.get("life_line"),
-            "pnl_pct": (round((last_px / st["entry_price"] - 1) * 100, 2)
-                        if last_px and st.get("entry_price") else None),
+            "pnl_pct": (round((last_px / entry_px - 1) * 100, 2)
+                        if last_px and entry_px else None),
             "flags": flags,
         })
     last = _last_scan or scanstore.load("etf")
@@ -810,6 +812,7 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
             and float(mi["weicha"]) > float(mi["volume"]) * 0.005):
         tags.append("买盘挂单占优")
 
+    flow_amt = _f(fl.get("amount"))  # 上游可能给 inf/字符串；且键可能缺失
     return {
         "code": code, "name": name or mi.get("name") or fl.get("name") or fm.get("name") or code,
         "price": round(float(price), 4), "pct": round(pct_v, 2),
@@ -820,8 +823,7 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
         "super_net_yi": round(super_net / 1e8, 2) if super_net is not None else None,
         "big_net_yi": round(big_net / 1e8, 2) if big_net is not None else None,
         "retail_net_yi": round(retail_net / 1e8, 2) if retail_net is not None else None,
-        "flow_amt_yi": (round(float(fl["amount"]) / 1e8, 2)
-                        if fl.get("amount") else None),
+        "flow_amt_yi": round(flow_amt / 1e8, 2) if flow_amt is not None else None,
         "abr": round(float(abr), 3) if abr is not None else None,
         "premium": round(float(prem), 2) if prem is not None else None,
         "gap_to_avg": round(float(gap_avg), 2) if gap_avg is not None else None,
@@ -1389,3 +1391,68 @@ def freeze_intraday() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         print(f"[etfwatch] 盘中冰点推送失败: {exc}")
     return {"success": True, "date": today, "hits": hits}
+
+
+def etf_preconfirm(silent: bool = False) -> dict[str, Any]:
+    """14:45 预确认提醒：收盘前 15 分钟预告「今晚将确认什么」，让次日执行有预案。
+
+    - 未持仓且现价 ≥ 上轨 → 若收盘守住，今晚确认买入（明日执行）
+    - 持仓且现价 < 中轨 → 若收盘不收回，今晚确认卖出
+    - 临界（距线 ±0.5%）→ 标注关注
+    claim_once 每日一次由调度器负责；silent=True 时只算不推（页面预览用）；
+    走 spot_map（腾讯兜底），不依赖东财。
+    """
+    cfg = load_config()
+    ec = cfg.etf
+    if not ec.enabled:
+        return {"success": False, "error": "未启用"}
+    today_raw = str(ds.effective_trading_date()["date"])
+    today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
+    spot = spot_map()
+    if not spot:
+        return {"success": False, "error": "行情源不可用", "items": []}
+    bars = _load_bars()
+    state = _load_state()
+    held = _held_codes()
+    buy, sell, near = [], [], []
+    for code, name in _pool_codes():
+        q = spot.get(code)
+        df = bars.get(code)
+        if not q or not q.get("price") or df is None:
+            continue
+        hist = df[df["date"].astype(str).str[:10] < today]
+        if len(hist) < 20:
+            continue
+        c = hist["close"].astype(float)
+        mid = float(c.rolling(20).mean().iloc[-1])
+        up = float((c.rolling(20).mean() + ec.bb_std * c.rolling(20).std(ddof=0)).iloc[-1])
+        live = float(q["price"])
+        in_pos = code in held or bool((state.get(code) or {}).get("in_position"))
+        if not in_pos and live >= up:
+            buy.append((code, name or q.get("name", code), live, up))
+        elif in_pos and live < mid:
+            sell.append((code, name or q.get("name", code), live, mid))
+        elif abs(live - mid) / mid <= 0.005 or abs(live - up) / up <= 0.005:
+            near.append((code, name or q.get("name", code), live, mid, up))
+    if not (buy or sell or near):
+        return {"success": True, "date": today, "buy": [], "sell": [], "near": []}
+    title = f"【ETF 预确认·14:45】买入候选 {len(buy)} / 卖出复核 {len(sell)} / 临界 {len(near)}"
+    body = ""
+    if buy:
+        body += "\n若收盘守住上轨 → 今晚确认买入（明日执行）："
+        body += "".join(f"\n- {n}({c}) 现{p:.3f} ≥ 上轨{u:.3f}" for c, n, p, u in buy)
+    if sell:
+        body += "\n若收盘不收回中轨 → 今晚确认卖出："
+        body += "".join(f"\n- {n}({c}) 现{p:.3f} < 中轨{m:.3f}" for c, n, p, m in sell)
+    if near:
+        body += "\n临界观察（±0.5%）："
+        body += "".join(f"\n- {n}({c}) 现{p:.3f}｜中轨{m:.3f}/上轨{u:.3f}" for c, n, p, m, u in near)
+    body += "\n\n以 15:20 收盘复核为准；试错档日仓位按 1/4 执行。"
+    if not silent:
+        try:
+            notifications.add(title, body, [], kind="etf")
+            if cfg.notification:
+                notifier.broadcast(cfg.notification, title, body, [])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etfwatch] 预确认推送失败: {exc}")
+    return {"success": True, "date": today, "buy": buy, "sell": sell, "near": near}

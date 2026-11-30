@@ -90,9 +90,9 @@ const records = ref<Signal[]>([])
 const dateRange = ref<string[]>([])
 
 const summaryCards = computed(() => {
-  const netIn = records.value.filter(r => r.net_buy > 0)
-  const netOut = records.value.filter(r => r.net_buy < 0)
-  const totalIn = netIn.reduce((s, r) => s + r.net_buy, 0)
+  const netIn = records.value.filter(r => (r.net_buy ?? 0) > 0)
+  const netOut = records.value.filter(r => (r.net_buy ?? 0) < 0)
+  const totalIn = netIn.reduce((s, r) => s + (r.net_buy ?? 0), 0)
   return [
     { label: '上榜个股', value: records.value.length, color: '#303133' },
     { label: '净买入家数', value: netIn.length, color: '#f56c6c' },

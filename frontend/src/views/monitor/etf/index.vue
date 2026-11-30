@@ -36,6 +36,10 @@ const fundSource = ref<'sina' | 'eastmoney' | 'tencent_proxy' | 'mixed' | 'none'
 const fundDegraded = ref(false)
 const auction = ref<EtfAuctionItem[]>([])
 const auctionNote = ref('')
+// 收盘预确认（14:45 自动推送；此处只预览不发邮件）
+const preRows = ref<Array<{ kind: 'buy' | 'sell' | 'near'; code: string; name: string; price: number; line: string }>>([])
+const preNote = ref('')
+const preLoading = ref(false)
 
 const loadData = async () => {
   loading.value = true
@@ -153,8 +157,38 @@ const loadAuction = async () => {
   }
 }
 
-const fundAdd = async (row: EtfFundItem) => {
-  await monitorApi.etfPoolAdd(row.code, row.name)
+/** 收盘预确认（只预告 14:45 时点会确认什么，不产生买卖点） */
+const loadPreconfirm = async () => {
+  preLoading.value = true
+  try {
+    const r = await monitorApi.etfPreconfirm()
+    if (!r.success) {
+      preRows.value = []
+      preNote.value = r.error || '未启用'
+      return
+    }
+    preRows.value = [
+      ...(r.buy || []).map(([code, name, price, up]) => ({
+        kind: 'buy' as const, code, name, price, line: `上轨 ${Number(up).toFixed(3)}`
+      })),
+      ...(r.sell || []).map(([code, name, price, mid]) => ({
+        kind: 'sell' as const, code, name, price, line: `中轨 ${Number(mid).toFixed(3)}`
+      })),
+      ...(r.near || []).map(([code, name, price, mid, up]) => ({
+        kind: 'near' as const, code, name, price,
+        line: `中轨 ${Number(mid).toFixed(3)} / 上轨 ${Number(up).toFixed(3)}`
+      }))
+    ]
+    preNote.value = `数据日 ${r.date}`
+  } catch (e: any) {
+    preRows.value = []
+    preNote.value = e?.message || '读取失败'
+  } finally {
+    preLoading.value = false
+  }
+}
+
+const fundAdd = async (row: EtfFundItem) => {  await monitorApi.etfPoolAdd(row.code, row.name)
   ElMessage.success(`${row.name} 已加入池子`)
   await loadData()
 }
@@ -203,6 +237,7 @@ onMounted(() => {
   loadData()
   loadFund()
   loadAuction()
+  loadPreconfirm()
 })
 </script>
 
@@ -453,6 +488,49 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+    </el-card>
+
+    <!-- 收盘预确认（14:45 自动推送，只预告不执行） -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <span class="font-bold">
+            收盘预确认
+            <el-tag size="small" type="info" class="ml-2">14:45 自动推送</el-tag>
+            <span class="text-xs text-gray-400 ml-2">预告今晚将确认什么，不产生买卖点</span>
+          </span>
+          <el-button size="small" :loading="preLoading" @click="loadPreconfirm">预览</el-button>
+        </div>
+      </template>
+      <div v-if="preNote" class="text-xs text-amber-600 mb-2">{{ preNote }}</div>
+      <div v-if="!preRows.length" class="text-gray-400 text-sm">
+        暂无预确认——每日 14:45 自动生成；只有现价触及上轨/跌破中轨，或距线 ±0.5% 时才有内容
+      </div>
+      <el-table v-else :data="preRows" size="small" stripe>
+        <el-table-column label="类型" width="100" align="center">
+          <template #default="{ row }">
+            <el-tag :type="row.kind === 'buy' ? 'danger' : row.kind === 'sell' ? 'warning' : 'info'" size="small">
+              {{ row.kind === 'buy' ? '买入候选' : row.kind === 'sell' ? '卖出复核' : '临界观察' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="标的" min-width="170">
+          <template #default="{ row }">
+            <span class="font-medium">{{ row.name }}</span>
+            <span class="text-gray-400 text-xs ml-1">{{ row.code }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="现价" width="90" align="right">
+          <template #default="{ row }">{{ Number(row.price).toFixed(3) }}</template>
+        </el-table-column>
+        <el-table-column label="触发线" min-width="200">
+          <template #default="{ row }"><span class="text-xs text-gray-500">{{ row.line }}</span></template>
+        </el-table-column>
+      </el-table>
+      <div class="text-xs text-gray-400 mt-2">
+        买入候选＝若收盘守住上轨，今晚确认买入（明日执行）；卖出复核＝若收盘不收回中轨，今晚确认卖出。
+        <b>一律以 15:20 收盘复核为准，试错档日仓位按 1/4 执行。</b>
+      </div>
     </el-card>
 
     <!-- 今日扫描（含 watch 级：冰点/收缩观察，不进验证闭环） -->

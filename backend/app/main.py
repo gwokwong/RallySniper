@@ -947,6 +947,17 @@ def etf_auction(push: bool = False) -> dict[str, Any]:
     return ok(etfwatch.auction_fund(push=push))
 
 
+@app.get("/api/etf/preconfirm")
+def etf_preconfirm(push: bool = False) -> dict[str, Any]:
+    """收盘前预确认预览（14:45 自动推一次）。
+
+    只预告「若收盘守住上轨 / 不收回中轨，今晚会确认什么」，不产生买卖点；
+    默认 push=false，页面查看不重复发邮件。
+    """
+    r = etfwatch.etf_preconfirm(silent=not push)
+    return ok(r)
+
+
 @app.post("/api/etf/pool")
 def etf_pool_add(payload: dict[str, Any]) -> dict[str, Any]:
     code = str(payload.get("code") or "").strip()
@@ -961,20 +972,24 @@ def etf_pool_remove(code: str) -> dict[str, Any]:
 
 
 @app.post("/api/etf/holdings/{code}")
-def etf_holdings_toggle(code: str) -> dict[str, Any]:
-    """标记/取消 ETF 持仓（盘中卖出预警只对登记持仓生效）。"""
+def etf_holdings_toggle(code: str, cost: float | None = None) -> dict[str, Any]:
+    """标记/取消 ETF 持仓（盘中卖出预警只对登记持仓生效）。cost=买入成本价（可选）。"""
     code = code.zfill(6)
     cfg = load_config()
     held = [str(c).zfill(6) for c in (cfg.etf.etf_holdings or [])]
+    costs = dict(cfg.etf.etf_costs or {})
     if code in held:
         held.remove(code)
+        costs.pop(code, None)
         msg = "已取消持仓标记"
     else:
         held.append(code)
         msg = "已标记持仓——盘中跌破中轨将推送卖出预警"
+        if cost:
+            costs[code] = cost
     from .config import update_config
-    update_config({"etf": {"etf_holdings": held}})
-    return ok({"success": True, "code": code, "holdings": held}, msg)
+    update_config({"etf": {"etf_holdings": held, "etf_costs": costs}})
+    return ok({"success": True, "code": code, "holdings": held, "costs": costs}, msg)
 
 
 @app.post("/api/etf/scan")

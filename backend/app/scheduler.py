@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from datetime import datetime
 from typing import Any
@@ -851,6 +852,27 @@ def _etf_freeze_job() -> None:
         print(f"[scheduler] ETF盘中冰点快报失败: {exc}")
 
 
+def _etf_preconfirm_job() -> None:
+    """ETF 收盘前预确认（默认14:45，仅交易时段；每日至多一次）。
+
+    只预告「若收盘守住/不收回，今晚会确认什么」，不产生买卖点——
+    执行仍以 15:20 收盘复核为准。放在 14:45 是为了留出最后 15 分钟的决策时间。
+    """
+    try:
+        if ds.market_status()["status"] != "trading":
+            return
+        tdate = ds.effective_trading_date()["date"]
+        if not scanstore.claim_once(f"etf_preconfirm_{tdate}"):
+            return
+        r = etfwatch.etf_preconfirm()
+        n = sum(len(r.get(k) or []) for k in ("buy", "sell", "near"))
+        if n:
+            print(f"[scheduler] ETF预确认: 买{len(r.get('buy') or [])}/"
+                  f"卖{len(r.get('sell') or [])}/临界{len(r.get('near') or [])}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] ETF预确认失败: {exc}")
+
+
 def _etf_scan_job() -> None:
     """ETF 策略扫描推送（15:20 收盘确认口径，信号次日执行；跨进程防重）。"""
     try:
@@ -1246,6 +1268,30 @@ def _tdx_latest_job() -> None:
         print(f"[scheduler] 通达信指标预热失败: {exc}")
 
 
+def _warm_caches(delay: int = 20) -> None:
+    """启动后后台预热标的池日K，避免第一次打开总览页等按码拉取。
+
+    只预热 watchlist（实测 6 只 3.7 秒）；全市场 K 线由 15:14 的 tdx_latest 任务预热，
+    这里不重复。延迟 20 秒执行，避开启动时的其它初始化；失败静默，不影响任何功能。
+    """
+    def run() -> None:
+        time.sleep(delay)
+        try:
+            cfg = load_config()
+            ok_n = 0
+            for code in list(cfg.watchlist):
+                try:
+                    if ds.stock_history(code) is not None:
+                        ok_n += 1
+                except Exception:  # noqa: BLE001
+                    continue
+            print(f"[scheduler] 启动预热完成：{ok_n}/{len(cfg.watchlist)} 只标的日K已入缓存")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[scheduler] 启动预热失败: {exc}")
+
+    threading.Thread(target=run, name="warm-cache", daemon=True).start()
+
+
 def start() -> dict[str, Any]:
     """启动全部定时任务（幂等）：全市场、昨日涨停、持仓卖出。"""
     global _scheduler
@@ -1329,6 +1375,13 @@ def start() -> dict[str, Any]:
                     trigger=CronTrigger(hour=int(fz_h), minute=int(fz_m), timezone="Asia/Shanghai"),
                     id="etf_freeze", max_instances=1, coalesce=True,
                 )
+            if cfg.etf.preconfirm_enabled:
+                pc_h, pc_m = cfg.etf.preconfirm_time.split(":")
+                _scheduler.add_job(
+                    _etf_preconfirm_job,
+                    trigger=CronTrigger(hour=int(pc_h), minute=int(pc_m), timezone="Asia/Shanghai"),
+                    id="etf_preconfirm", max_instances=1, coalesce=True,
+                )
             if cfg.etf.intraday_enabled:
                 _scheduler.add_job(
                     _etf_intraday_job,
@@ -1356,7 +1409,7 @@ def start() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(au_h), minute=int(au_m), timezone="Asia/Shanghai"),
                 id="auction_watch", max_instances=1, coalesce=True,
             )
-        sm_h, sm_m = "15", "18"
+        sm_h, sm_m = cfg.scan.sentiment_panel_time.split(":")
         _scheduler.add_job(
             _sentiment_job,
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
@@ -1433,6 +1486,7 @@ def start() -> dict[str, Any]:
                     id=f"oversold_{_h}{_m}", max_instances=1, coalesce=True,
                 )
         _scheduler.start()
+        _warm_caches()
         return {"success": True, "message": "定时推送已启动", "times": _times()}
 
 
@@ -1532,6 +1586,15 @@ def refresh() -> dict[str, Any]:
                     trigger=CronTrigger(hour=int(fz_h), minute=int(fz_m), timezone="Asia/Shanghai"),
                     id="etf_freeze", max_instances=1, coalesce=True,
                 )
+            if _scheduler.get_job("etf_preconfirm"):
+                _scheduler.remove_job("etf_preconfirm")
+            if cfg.etf.preconfirm_enabled:
+                pc_h, pc_m = cfg.etf.preconfirm_time.split(":")
+                _scheduler.add_job(
+                    _etf_preconfirm_job,
+                    trigger=CronTrigger(hour=int(pc_h), minute=int(pc_m), timezone="Asia/Shanghai"),
+                    id="etf_preconfirm", max_instances=1, coalesce=True,
+                )
             if _scheduler.get_job("etf_fund"):
                 _scheduler.remove_job("etf_fund")
             if _scheduler.get_job("etf_auction_fund"):
@@ -1569,9 +1632,10 @@ def refresh() -> dict[str, Any]:
             )
         if _scheduler.get_job("sentiment_panel"):
             _scheduler.remove_job("sentiment_panel")
+        sm_h, sm_m = cfg.scan.sentiment_panel_time.split(":")
         _scheduler.add_job(
             _sentiment_job,
-            trigger=CronTrigger(hour=15, minute=18, timezone="Asia/Shanghai"),
+            trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
         )
         if _scheduler.get_job("daily_check"):

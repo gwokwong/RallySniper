@@ -113,6 +113,44 @@ export interface WatchlistRow {
 }
 
 /** 信号验证：单条实盘信号记录 */
+/** 异动 / 板块 / 龙虎榜通用记录。
+ *
+ * 三类接口共用同一表格组件，字段随场景不同，因此除公共字段外全部可选：
+ * - 个股异动：code/name/price/change_pct/volume_ratio/turnover/amplitude/speed/reasons/signal
+ * - 资金异动：code/name/net_flow/net_pct/direction/signal
+ * - 板块：board_name/board_code/board_type/change_pct/turnover/up_count/down_count/leader
+ * - 龙虎榜：code/name/net_buy/reason/signal
+ */
+export interface Signal {
+  code?: string
+  name?: string
+  price?: number | null
+  change_pct?: number | null
+  volume_ratio?: number | null
+  turnover?: number | null
+  amplitude?: number | null
+  speed?: number | null
+  reasons?: string[]
+  signal?: string
+  score?: number
+  direction?: 'in' | 'out' | 'up' | 'down' | string
+  net_flow?: number
+  net_pct?: number | null
+  net_buy?: number
+  board_name?: string
+  board_code?: string
+  board_type?: string
+  up_count?: number
+  down_count?: number
+  leader?: string
+  leader_pct?: number
+  abnormal?: boolean
+  reason?: string
+  raw?: unknown
+  date?: string
+  [key: string]: unknown
+}
+
 export interface SignalOutcomeRecord {
   id: string
   tdate: string
@@ -443,6 +481,40 @@ export const monitorApi = {
   history: (limit = 50) => request.get<any[]>({ url: '/api/monitor/history', params: { limit } }),
   clearHistory: () => request.del<any>({ url: '/api/monitor/history' }),
 
+  /** 个股异动（涨跌幅 / 量比 / 换手 / 涨速 / 振幅） */
+  stockAnomalies: () =>
+    request.get<Signal[]>({ url: '/api/monitor/stock-anomalies', timeout: 60000 }),
+  /** 资金异动（口径见后端：四档大单优先，降级时 signal 文案会标注） */
+  fundAnomalies: () =>
+    request.get<Signal[]>({ url: '/api/monitor/fund-anomalies', timeout: 60000 }),
+  /** 盘中快速变化（涨幅 / 量比突变） */
+  stockChanges: (limit = 50) =>
+    request.get<Signal[]>({ url: '/api/monitor/stock-changes', params: { limit } }),
+  /** 涨停板（date 缺省取最近交易日） */
+  limitUp: (date?: string) =>
+    request.get<Signal[]>({
+      url: '/api/monitor/limit-up',
+      params: date ? { date } : {},
+      timeout: 60000
+    }),
+
+  /** 板块异动（超阈值）与板块全景（board_type：行业 / 概念） */
+  sectorAnomalies: () =>
+    request.get<Signal[]>({ url: '/api/monitor/sector-anomalies', timeout: 60000 }),
+  sectors: (boardType = '行业') =>
+    request.get<Signal[]>({ url: '/api/monitor/sectors', params: { board_type: boardType } }),
+
+  /** 龙虎榜（start/end 为 YYYY-MM-DD，缺省取最近交易日） */
+  dragonTiger: (start?: string, end?: string) =>
+    request.get<Signal[]>({
+      url: '/api/monitor/dragon-tiger',
+      params: {
+        ...(start ? { start_date: start } : {}),
+        ...(end ? { end_date: end } : {})
+      },
+      timeout: 60000
+    }),
+
   /** 全市场扫描与双时点推送 */
   marketScan: (push = false) =>
     request.post<any>({ url: `/api/market/scan?push=${push}` }),
@@ -533,6 +605,17 @@ export const monitorApi = {
     request.get<{ window_ok: boolean; items: EtfAuctionItem[]; note?: string; time?: string }>({
       url: '/api/etf/auction'
     }),
+  /** 收盘前预确认（14:45 自动推送；此处只预览不重复发邮件）
+   *  后端返回的 buy/sell/near 是元组数组：[code, name, price, 线位...] */
+  etfPreconfirm: () =>
+    request.get<{
+      success: boolean
+      date: string
+      buy: Array<[string, string, number, number]>
+      sell: Array<[string, string, number, number]>
+      near: Array<[string, string, number, number, number]>
+      error?: string
+    }>({ url: '/api/etf/preconfirm' }),
   /** 个股主力资金（东财真实大单口径 + 主力 20/60 日成本线） */
   stockFlow: (scope: 'pool' | 'holdings' | 'global' | 'codes' = 'pool', opts: { top?: number; codes?: string[] } = {}) =>
     request.get<{ scope: string; n: number; items: StockFlowItem[]; time: string }>({
