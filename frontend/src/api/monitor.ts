@@ -305,6 +305,10 @@ export interface StockFlowItem {
   org_part?: number | null
   score?: number | null
   rank?: number | null
+  /** 东财报表的数据日期（YYYY-MM-DD） */
+  date?: string | null
+  /** 数据非当日（盘前东财报表明细未更新），此时结论只能当昨日参考 */
+  stale?: boolean
   quadrant: string
   action: 'buy_watch' | 'sell_watch' | 'hold'
   tags: string[]
@@ -509,7 +513,18 @@ export const monitorApi = {
   etfRefresh: () => request.post<any>({ url: '/api/etf/refresh' }),
   /** 资金监控：scope=pool 池内画像／global 全市场资金榜 */
   etfFund: (scope: 'pool' | 'global' = 'pool', top = 20) =>
-    request.get<{ scope: string; n: number; items: EtfFundItem[]; time: string }>({
+    request.get<{
+      scope: string
+      n: number
+      items: EtfFundItem[]
+      time: string
+      /** 整批数据口径：sina=新浪四档大单 / eastmoney=东财 / tencent_proxy=腾讯代理（降级）/ mixed */
+      source?: 'sina' | 'eastmoney' | 'tencent_proxy' | 'mixed' | 'none'
+      /** 是否发生口径降级（代理口径不区分单笔大小、封板时会反号） */
+      degraded?: boolean
+      /** 真实大单口径占比 0~1 */
+      real_ratio?: number
+    }>({
       url: '/api/etf/fund',
       params: { scope, top }
     }),

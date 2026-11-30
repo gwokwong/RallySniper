@@ -75,6 +75,15 @@ def _quadrant(cost20_gap: float | None, prime_net: float, prime_ratio: float | N
     return ("成本附近", "hold", tags)
 
 
+def _today_str() -> str:
+    """当前交易日（YYYY-MM-DD）。"""
+    try:
+        raw = str(ds.effective_trading_date().get("date") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+    return raw if "-" in raw else f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+
+
 def profile(code: str, flow: dict[str, Any] | None = None,
             quote: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """单只个股的资金画像。flow/quote 可由调用方批量预取后传入。"""
@@ -86,6 +95,13 @@ def profile(code: str, flow: dict[str, Any] | None = None,
     amt = float(qt.get("amount") or 0)
     prime_ratio = round(prime / amt * 100, 2) if amt > 0 else None
     quadrant, action, tags = _quadrant(fl.get("cost20_gap"), prime, prime_ratio)
+    # 数据新鲜度：东财报表盘前只更新到前一交易日。把昨日资金当成今天的买卖依据
+    # 是这类"资金提醒"最容易犯的错，因此显式标记，前端据此降级展示。
+    d = str(fl.get("date") or "")
+    today = _today_str()
+    stale = bool(d and today and d != today)
+    if stale:
+        tags = [f"资金数据为 {d}（非当日）"] + list(tags)
     return {
         "code": fl["code"], "name": fl.get("name") or qt.get("name") or fl["code"],
         "close": fl.get("close") if fl.get("close") is not None else qt.get("price"),
@@ -100,8 +116,11 @@ def profile(code: str, flow: dict[str, Any] | None = None,
         "cost20_gap": fl.get("cost20_gap"), "cost60_gap": fl.get("cost60_gap"),
         "org_part": (round(float(fl["org_part"]) * 100, 1)
                      if fl.get("org_part") is not None else None),
-        "score": fl.get("score"), "rank": fl.get("rank"),
-        "date": fl.get("date"),
+        # 东财 TOTALSCORE 是长浮点（80.61523668），不 round 会顶破表格列宽
+        "score": (round(float(fl["score"]), 1)
+                  if fl.get("score") is not None else None),
+        "rank": fl.get("rank"),
+        "date": d or None, "stale": stale,
         "quadrant": quadrant, "action": action, "tags": tags,
         "source": fl.get("source"),
     }
@@ -117,15 +136,23 @@ def scan(scope: str = "pool", top: int = 30) -> dict[str, Any]:
       codes    —— 由调用方传入代码（见 scan_codes）
     """
     if scope == "global":
-        flows = ds.stock_flow_map()          # 全市场
-        quotes = ds.spot_quote_map(list(flows.keys())) if flows else {}
+        flows = ds.stock_flow_map()          # 全市场，1 次分页（约 3 秒，120 秒缓存）
+        if not flows:
+            return {"scope": "global", "n": 0, "items": [],
+                    "time": datetime.now().isoformat(timespec="seconds")}
+        # 只对候选取行情：全市场 5000+ 只逐个取行情会拼出超长 URL / 触发降级链，
+        # 曾是本接口卡死 2 分钟以上的根因（东财 push2 限流）。资金榜排序只依赖净额，
+        # 行情（成交额）只用于算净占比，因此按净额先截断再补行情即可。
+        ranked = sorted(flows.items(), key=lambda kv: -(float(kv[1].get("prime_net") or 0)))
+        cand = ranked[:max(80, min(len(ranked), top * 4))]
+        quotes = ds.spot_quote_map([c for c, _ in cand])
         rows = []
-        for code, fl in flows.items():
+        for code, fl in cand:
             p = profile(code, flow=fl, quote=quotes.get(code) or {})
             if p:
                 rows.append(p)
         rows.sort(key=lambda r: -(r["prime_net_yi"] or 0))
-        return {"scope": "global", "n": len(rows), "items": rows[:top],
+        return {"scope": "global", "n": len(flows), "items": rows[:top],
                 "time": datetime.now().isoformat(timespec="seconds")}
 
     codes = _pool_codes() if scope == "pool" else _holdings_codes()
@@ -134,7 +161,9 @@ def scan(scope: str = "pool", top: int = 30) -> dict[str, Any]:
 
 def scan_codes(codes: list[str] | set[str] | None, scope: str = "codes") -> dict[str, Any]:
     """按给定代码批量出资金画像（1 次东财 filter + 1 次腾讯行情）。"""
-    want = [str(c).strip().zfill(6) for c in (codes or []) if str(c).strip()]
+    # 统一清洗：'sh600000' / '600000.SH' / None 都要能落到 6 位数字代码，
+    # 否则会拼出接口查不到的假代码并静默消失。
+    want = [c for c in (ds.norm_code(x) for x in (codes or [])) if c]
     if not want:
         return {"scope": scope, "n": 0, "items": [],
                 "time": datetime.now().isoformat(timespec="seconds")}
@@ -154,7 +183,7 @@ def _pool_codes() -> list[str]:
     """标的池代码（cfg.watchlist，不含 ETF——ETF 走 etfwatch 的新浪四档口径）。"""
     try:
         from .config import load_config
-        return [str(c).strip().zfill(6) for c in (load_config().watchlist or []) if c]
+        return [c for c in (ds.norm_code(x) for x in (load_config().watchlist or [])) if c]
     except Exception:  # noqa: BLE001
         return []
 
@@ -162,6 +191,6 @@ def _pool_codes() -> list[str]:
 def _holdings_codes() -> list[str]:
     try:
         from .config import load_config
-        return [str(c).strip().zfill(6) for c in (load_config().holdings or []) if c]
+        return [c for c in (ds.norm_code(x) for x in (load_config().holdings or [])) if c]
     except Exception:  # noqa: BLE001
         return []

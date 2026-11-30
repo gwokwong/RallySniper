@@ -890,7 +890,8 @@ def etf_fund(scope: str = "pool", top: int = 20) -> dict[str, Any]:
     scope=pool：池内逐只画像（主力净流入/主动买占比/折溢价/资金分/标签/建议）；
     scope=global：全市场资金榜（成交额前 400 只按资金分排序，前 top 只补折溢价）。
     """
-    return ok(etfwatch.fund_scan(scope if scope in ("pool", "global") else "pool", top))
+    return ok(etfwatch.fund_scan(scope if scope in ("pool", "global") else "pool",
+                                 max(1, min(int(top), 100))))
 
 
 @app.get("/api/stock/flow")
@@ -907,8 +908,13 @@ def stock_flow(scope: str = "pool", top: int = 30, codes: str = "") -> dict[str,
     """
     if scope == "codes":
         lst = [c.strip() for c in codes.replace("，", ",").replace(" ", ",").split(",") if c.strip()]
+        # 上限护栏：每 100 只一次东财请求，不限制时一个 URL 就能打几十次外部接口
+        if len(lst) > 200:
+            lst = lst[:200]
+            print("[api] /api/stock/flow scope=codes 超过 200 只，已截断")
         return ok(stockflow.scan_codes(lst, scope="codes"))
-    return ok(stockflow.scan(scope if scope in ("pool", "holdings", "global") else "pool", top))
+    return ok(stockflow.scan(scope if scope in ("pool", "holdings", "global") else "pool",
+                             max(1, min(int(top), 200))))
 
 
 @app.get("/api/etf/auction")

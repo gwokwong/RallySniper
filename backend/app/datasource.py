@@ -208,11 +208,23 @@ def _tencent_spot_df(codes: list[str]) -> pd.DataFrame | None:
         # 北交（4/8/92）腾讯无标准覆盖，跳过
     if not syms:
         return None
-    url = "https://qt.gtimg.cn/q=" + ",".join(syms)
-    try:
-        resp = requests.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
-        resp.encoding = "gbk"
-        rows = []
+    # 必须分批：腾讯对单次 URL 长度有硬上限（实测 600 只 / 5399 字符成功，
+    # 1000 只 / 8999 字符整请求失败返回空），不分批时一次塞全市场会拿到 None，
+    # 上层随即降级到东财 push2 全市场（70 页 + 限流），接口卡死数分钟。
+    # 400 只/批（约 3600 字符）留足余量，单批失败不影响其余批次。
+    batches = [syms[i:i + 400] for i in range(0, len(syms), 400)]
+    rows: list[dict[str, Any]] = []
+    failed = 0
+    for bi, batch in enumerate(batches, 1):
+        try:
+            resp = requests.get("https://qt.gtimg.cn/q=" + ",".join(batch),
+                                timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+            resp.encoding = "gbk"
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"[datasource] _tencent_spot_df 第{bi}/{len(batches)}批失败: {str(exc)[:60]}")
+            continue
+        got = 0
         for part in resp.text.split(";"):
             part = part.strip()
             if "=" not in part or "~" not in part:
@@ -220,14 +232,19 @@ def _tencent_spot_df(codes: list[str]) -> pd.DataFrame | None:
             f = part.split("~")
             if len(f) < 50 or not f[2]:
                 continue
+            got += 1
             rows.append({"代码": f[2].zfill(6), "名称": f[1], "最新价": f[3],
                          "涨跌幅": f[32], "昨收": f[4], "今开": f[5],
                          "最高": f[33], "最低": f[34], "成交量": f[6],
                          "成交额": str(float(f[37]) * 10000) if f[37] else "0",
                          "换手率": f[38], "量比": f[49], "行情时间": f[30]})
-        return pd.DataFrame(rows) if rows else None
-    except Exception:  # noqa: BLE001
-        return None
+        if not got and len(batch) > 5:
+            # 整批返回空 = 该批 URL 仍被拒 or 上游抖动，必须留痕，不能静默
+            print(f"[datasource] _tencent_spot_df 第{bi}/{len(batches)}批"
+                  f"（{len(batch)} 只）返回 0 行")
+    if failed == len(batches):
+        return None          # 全批失败才判整体失败，交给上层降级
+    return pd.DataFrame(rows) if rows else None
 
 
 def stock_spot(ttl: int = 30) -> pd.DataFrame | None:
@@ -299,7 +316,13 @@ def spot_quote_map(codes: list[str] | set[str] | None = None,
                 "quote_time": str(row.get("行情时间", "")),
             }
         if out_t:
-            return out_t  # 腾讯源成功 → 全部 wanted 已覆盖，直接返回最新价
+            missing = wanted_set - set(out_t)
+            if missing and len(missing) > 0.2 * max(1, len(wanted_set)):
+                # 覆盖不全时不能静默当"已全覆盖"（旧注释如此假设，但实现是只要非空就 return）：
+                # 缺失标的会拿不到价格/成交额。留痕便于定位，且调用方能用 amount=0 感知。
+                print(f"[datasource] 腾讯行情覆盖不足: 请求 {len(wanted_set)} 只，"
+                      f"命中 {len(out_t)} 只，缺 {len(missing)} 只")
+            return out_t  # 腾讯源成功 → 用最新价（缺失标的由调用方按空值处理）
     df = stock_spot(ttl)
     if df is None or df.empty:
         return {}
@@ -620,6 +643,30 @@ def stock_individual_info(symbol: str, ttl: int = 300) -> pd.DataFrame | None:
     return cache.get_or_fetch(f"info_{symbol}", ttl, fetch)
 
 
+def norm_code(value: Any) -> str:
+    """任意写法 → 6 位数字代码；无法解析返回空串。
+
+    实测旧实现的坑：'sh600000' / '600000.SH' / 'sz000001' 被直接 zfill(6) 后
+    拼进接口参数，接口返回空 → 整只标的静默消失；None 会变成 '00None' 这种假代码。
+    统一在这里清洗，所有对外取数入口都必须先过它。
+    """
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, float):
+        # 600000.0 直接 str 会变成 "600000.0" → 数字串 "6000000" → 末 6 位 "000000"，
+        # 得到一个完全不同的标的且不报错。必须先消掉小数部分。
+        if not value.is_integer():
+            return ""
+        value = int(value)
+    s = str(value).strip()
+    if s.endswith(".0"):
+        s = s[:-2]
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if len(digits) >= 6:
+        return digits[-6:]
+    return ""
+
+
 def _tx_symbol(code: str) -> str:
     """代码 -> 腾讯行情符号（600519 -> sh600519 / 000858 -> sz000858 / 159326 -> sz159326）。
 
@@ -628,13 +675,15 @@ def _tx_symbol(code: str) -> str:
     场内 ETF 判成沪市代码，腾讯返回空值（2026-11-30 实测：588000/159326
     都取不到行情，ETF 盘中预警因此整段静默）。
     """
-    code = str(code).strip().zfill(6)
+    code = norm_code(code) or str(code).strip().zfill(6)
+    # 北交所在前：92 开头同样以 "9" 起头，放在 sh 判断之后就永远走不到（实测
+    # 920819 被判成 sh920819，取不到行情且不报错）。
+    if code.startswith(("92", "8", "4")):
+        return f"bj{code}"
     if code.startswith(("60", "68", "9", "5")):
         return f"sh{code}"
     if code.startswith(("00", "30", "20", "2", "1")):
         return f"sz{code}"
-    if code.startswith(("8", "4")):
-        return f"bj{code}"
     return f"sh{code}"
 
 
@@ -1605,8 +1654,14 @@ _SINA_UA = {
 
 
 def _sina_symbol(code: str) -> str:
-    """6 位代码 → 新浪 daima 前缀（与腾讯一致：5/6/9 → sh，其余 → sz）。"""
-    c = str(code).strip().zfill(6)
+    """6 位代码 → 新浪 daima 前缀。
+
+    沪 5/6/9 → sh；北交 4/8/92 → bj（实测 bj920819 有数据，sh/sz920819 均返回 null）；
+    其余 → sz。旧实现把北交归到 sz，会拿到 null 且静默丢数据。
+    """
+    c = norm_code(code) or str(code).strip().zfill(6)
+    if c.startswith(("4", "8", "92")):
+        return "bj" + c
     return ("sh" if c.startswith(("5", "6", "9")) else "sz") + c
 
 
@@ -1627,7 +1682,7 @@ def etf_flow_map(codes: list[str] | set[str] | None = None, ttl: int = 60,
     """
     if not codes:
         return {}
-    want = sorted({str(c).strip().zfill(6) for c in codes if str(c).strip()})
+    want = sorted({c for c in (norm_code(x) for x in codes) if c})
     if not want:
         return {}
     key = f"etf_flow_{len(want)}_{abs(hash(tuple(want))) % (10 ** 10)}"
@@ -1703,7 +1758,7 @@ def stock_flow_map(codes: list[str] | set[str] | None = None,
       TOTALSCORE / RANK / RANK_UP / FOCUS  东财综合评分与排名
     只覆盖个股（不含 ETF）。
     """
-    want = sorted({str(c).strip().zfill(6) for c in (codes or []) if str(c).strip()})
+    want = sorted({c for c in (norm_code(x) for x in (codes or [])) if c})
     key = ("stock_flow_all" if not want
            else f"stock_flow_{len(want)}_{abs(hash(tuple(want))) % (10 ** 10)}")
 
@@ -1713,8 +1768,19 @@ def stock_flow_map(codes: list[str] | set[str] | None = None,
             return None
 
         def n(k: str) -> float | None:
+            # 兼容字符串数字（东财偶发把数值序列化成 "1.23"）与 NaN/inf：
+            # 旧实现只认 int/float，遇字符串会让整行 close/prime 为 None 被丢弃，
+            # 属于静默丢数据。
             v = x.get(k)
-            return float(v) if isinstance(v, (int, float)) else None
+            if v is None or isinstance(v, bool):
+                return None
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                return None
+            if f != f or f in (float("inf"), float("-inf")):
+                return None
+            return f
         close = n("CLOSE_PRICE")
         prime = n("PRIME_INFLOW")
         if close is None or prime is None:
@@ -1769,6 +1835,7 @@ def stock_flow_map(codes: list[str] | set[str] | None = None,
                             out[row["code"]] = row
             else:
                 page = 1
+                total = 0
                 while page <= 20:
                     r = requests.get(_EM_DC_URL, params={
                         "reportName": "RPT_DMSK_TS_STOCKNEW", "columns": cols,
@@ -1777,15 +1844,20 @@ def stock_flow_map(codes: list[str] | set[str] | None = None,
                     }, headers=_EM_DC_UA, timeout=20, proxies={"http": None, "https": None})
                     res = r.json().get("result") or {}
                     rows = res.get("data") or []
+                    total = int(res.get("count") or 0)
                     if not rows:
                         break
                     for x in rows:
                         row = _row(x)
                         if row:
                             out[row["code"]] = row
-                    if len(out) >= int(res.get("count") or 0):
+                    if len(out) >= total:
                         break
                     page += 1
+                # 触及页数上限仍未取全：必须留痕（否则全市场榜会静默少掉尾部标的）
+                if total and len(out) < total * 0.95:
+                    print(f"[datasource] stock_flow_map 全市场未取全: "
+                          f"got {len(out)} / count {total}（{page} 页）")
         except Exception as exc:  # noqa: BLE001
             print(f"[datasource] stock_flow_map 失败: {str(exc)[:60]}")
             return out or None
@@ -1807,7 +1879,7 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
       f51=0.827 = 成交额/成交量 → 当日成交均价
       f77=-2.03 f78=0.8605 → 0.843/0.8605−1 = −2.03% ✓（折价 2%）
     """
-    want = [str(c).zfill(6) for c in (codes or [])]
+    want = [c for c in (norm_code(x) for x in (codes or [])) if c]
     if not want:
         return {}
     try:
@@ -1816,7 +1888,8 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
         return {}
     syms, back = [], {}
     for c in want:
-        s = ("sh" if c.startswith(("5", "6", "9")) else "sz") + c
+        # 统一走 _tx_symbol：手写前缀会把 8/4/92 开头的北交所判成 sz/sh
+        s = _tx_symbol(c)
         syms.append(s)
         back[s[2:]] = c
     out: dict[str, dict[str, Any]] = {}

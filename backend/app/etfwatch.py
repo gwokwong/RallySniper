@@ -62,20 +62,30 @@ def _persist_state(state: dict[str, Any]) -> None:
 def _held_codes() -> set[str]:
     """持仓 ETF = 手动登记(etf_holdings) ∪ 纸面状态 in_position（系统信号买入）。"""
     cfg = load_config()
-    held = {str(c).zfill(6) for c in (cfg.etf.etf_holdings or [])}
+    # 统一清洗：配置里写成 'sh512480' / 512480.0 时 zfill 会产出假代码，
+    # 该持仓的卖出预警就静默消失了。
+    held = {c for c in (ds.norm_code(x) for x in (cfg.etf.etf_holdings or [])) if c}
     for code, rec in _load_state().items():
         if rec.get("in_position"):
-            held.add(str(code).zfill(6))
+            c = ds.norm_code(code)
+            if c:
+                held.add(c)
     return held
 
 
 def _pool_codes() -> list[tuple[str, str]]:
     cfg = load_config()
-    codes = [(it.code.zfill(6), it.name) for it in cfg.etf.pool]
-    safe = str(cfg.etf.safe_asset or "").strip()
-    if safe and safe != "cash":
-        if not any(c == safe.zfill(6) for c, _ in codes):
-            codes.append((safe.zfill(6), f"安全资产{safe}"))
+    codes: list[tuple[str, str]] = []
+    for it in cfg.etf.pool:
+        c = ds.norm_code(it.code)
+        if c:
+            codes.append((c, it.name))
+        else:
+            print(f"[etfwatch] 池内 ETF 代码无法解析，已跳过: {it.code!r}")
+    # safe_asset 可能是 'cash'（无代码），norm_code 会自然返回空串
+    safe = ds.norm_code(cfg.etf.safe_asset) if cfg.etf.safe_asset else ""
+    if safe and not any(c == safe for c, _ in codes):
+        codes.append((safe, f"安全资产{safe}"))
     return codes
 
 
@@ -602,6 +612,21 @@ def _score_abr(abr: float | None) -> float | None:
     return _clamp(50 + (float(abr) - 0.5) * 400)
 
 
+def _fmt(v: Any, spec: str = "+.1f", unit: str = "") -> str:
+    """None 安全格式化。
+
+    预警文案里任何字段都可能缺失（代理口径没有净占比、微观快照缺均价/量比），
+    f-string 对 None 套 :+.1f 会抛 TypeError，而异常会被调度器吞掉 →
+    整轮资金预警静默消失。所有拼进文案的数值都必须过这里。
+    """
+    if v is None:
+        return "--"
+    try:
+        return f"{float(v):{spec}}{unit}"
+    except (TypeError, ValueError):
+        return "--"
+
+
 def _grade(score: float) -> tuple[str, str]:
     if score >= 72:
         return ("strong", "强流入")
@@ -753,10 +778,27 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
         "abr": round(float(abr), 3) if abr is not None else None,
         "premium": round(float(prem), 2) if prem is not None else None,
         "gap_to_avg": round(float(gap_avg), 2) if gap_avg is not None else None,
-        "amount_yi": round(float(fm.get("amount") or mi.get("amount") or 0) / 1e8, 2),
+        "amount_yi": round(amt_yi, 2),
         "score": round(score, 1), "grade": grade, "grade_label": grade_label,
         "tags": [t for t in tags if t], "action": action, "source": source,
     }
+
+
+def _source_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """整批口径汇总：让「降级到代理口径」在当前屏幕上可见。
+
+    代理口径不区分单笔大小，封板时会给出相反符号（512480 涨停日 ±符号相反）。
+    如果界面不标出当前用的是哪一档，用户会把代理分数当成真实资金判断——
+    这是本层最危险的静默降级，所以必须随结果一起返回。
+    """
+    srcs = [str(x.get("source") or "") for x in items]
+    if not srcs:
+        return {"source": "none", "degraded": False, "real_ratio": 0.0}
+    real = sum(1 for s in srcs if s in ("sina", "eastmoney"))
+    if real == len(srcs):
+        return {"source": srcs[0], "degraded": False, "real_ratio": 1.0}
+    return {"source": "mixed" if real else "tencent_proxy",
+            "degraded": True, "real_ratio": round(real / len(srcs), 2)}
 
 
 def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
@@ -785,7 +827,8 @@ def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
             rows.append(p)
         rows.sort(key=lambda r: -r["score"])
         return {"scope": "global", "n": len(rows), "items": rows[:top],
-                "time": datetime.now().isoformat(timespec="seconds")}
+                "time": datetime.now().isoformat(timespec="seconds"),
+                **_source_summary(rows)}
 
     # 池内（含手动持仓中的 ETF）——批量取数：1 次腾讯微观 + 1 批新浪资金流（并发 0.3 秒）
     pool = _pool_codes()
@@ -808,7 +851,8 @@ def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
         items.append(p)
     items.sort(key=lambda r: -r["score"])
     return {"scope": "pool", "n": len(items), "items": items,
-            "time": datetime.now().isoformat(timespec="seconds")}
+            "time": datetime.now().isoformat(timespec="seconds"),
+            **_source_summary(items)}
 
 
 def fund_alerts() -> dict[str, Any]:
@@ -835,11 +879,14 @@ def fund_alerts() -> dict[str, Any]:
         if it.get("in_position"):
             reason = None
             if "拉高派发" in it["tags"]:
-                reason = f"涨{it['pct']:+.1f}% 但主力净流出 {it['net_in_yi']}亿（净占比{it['net_ratio']:+.1f}%）——拉高派发"
+                reason = (f"涨{_fmt(it['pct'], '+.1f', '%')} 但主力净流出 "
+                          f"{_fmt(it['net_in_yi'], '+.2f', '亿')}"
+                          f"（净占比{_fmt(it['net_ratio'], '+.1f', '%')}）——拉高派发")
             elif it["score"] <= 32 and (it.get("gap_to_avg") is not None and it["gap_to_avg"] < 0):
-                reason = f"资金分{it['score']}（{it['grade_label']}）且跌破分时均价{it['gap_to_avg']:+.2f}%"
+                reason = (f"资金分{_fmt(it['score'], '.1f')}（{it['grade_label']}）"
+                          f"且跌破分时均价{_fmt(it['gap_to_avg'], '+.2f', '%')}")
             elif "折价出货" in it["tags"]:
-                reason = f"场内折价 {it['premium']:+.2f}%，卖压强于净值"
+                reason = f"场内折价 {_fmt(it['premium'], '+.2f', '%')}，卖压强于净值"
             if reason and f"{code}:fund_sell" not in _FUND_ALERTED:
                 _FUND_ALERTED.add(f"{code}:fund_sell")
                 alerts.append({**it, "direction": "down", "kind": "资金卖出", "reason": reason})
@@ -848,10 +895,10 @@ def fund_alerts() -> dict[str, Any]:
             if f"{code}:fund_seal" not in _FUND_ALERTED:
                 _FUND_ALERTED.add(f"{code}:fund_seal")
                 ney = it.get("net_in_yi")
-                flow = (f"主力净流入 {ney}亿" if (ney or 0) > 0
-                        else f"但主动卖压 {abs(ney or 0)}亿（封板未消化）")
+                flow = (f"主力净流入 {_fmt(ney, '+.2f', '亿')}" if (ney or 0) > 0
+                        else f"但主动卖压 {_fmt(abs(ney or 0), '.2f', '亿')}（封板未消化）")
                 alerts.append({**it, "direction": "up", "kind": "封板提示",
-                               "reason": f"已封板（{it['pct']:+.1f}%），{flow}——"
+                               "reason": f"已封板（{_fmt(it['pct'], '+.1f', '%')}），{flow}——"
                                          f"次日看竞价承接，不在板上追"})
             continue
         # 真实大单口径（新浪四档 / 东财 f62）门槛 72；
@@ -864,22 +911,30 @@ def fund_alerts() -> dict[str, Any]:
         if "逆势吸筹" in it["tags"] and f"{code}:fund_buy" not in _FUND_ALERTED:
             _FUND_ALERTED.add(f"{code}:fund_buy")
             alerts.append({**it, "direction": "up", "kind": "逆势吸筹",
-                           "reason": f"跌{it['pct']:+.1f}% 但主力净流入 {it['net_in_yi']}亿"
-                                     f"（净占比{it['net_ratio']:+.1f}%、量比{it['vr']}）——逆势吸筹"})
+                           "reason": f"跌{_fmt(it['pct'], '+.1f', '%')} 但主力净流入 "
+                                     f"{_fmt(it['net_in_yi'], '+.2f', '亿')}"
+                                     f"（净占比{_fmt(it['net_ratio'], '+.1f', '%')}、"
+                                     f"量比{_fmt(it['vr'], '.2f')}）——逆势吸筹"})
         elif ((it["score"] >= thr or strong_abr)
               and (it.get("gap_to_avg") is not None and it["gap_to_avg"] >= 0)
               and f"{code}:fund_buy" not in _FUND_ALERTED):
             _FUND_ALERTED.add(f"{code}:fund_buy")
             alerts.append({**it, "direction": "up", "kind": "资金流入",
-                           "reason": f"资金分{it['score']}｜主力净流入 {it['net_in_yi']}亿"
-                                     f"（净占比{it['net_ratio']:+.1f}%）｜量比{it['vr']}｜"
-                                     f"站上分时均价{it['gap_to_avg']:+.2f}%"})
+                           "reason": f"资金分{_fmt(it['score'], '.1f')}｜主力净流入 "
+                                     f"{_fmt(it['net_in_yi'], '+.2f', '亿')}"
+                                     f"（净占比{_fmt(it['net_ratio'], '+.1f', '%')}）｜"
+                                     f"量比{_fmt(it['vr'], '.2f')}｜"
+                                     f"站上分时均价{_fmt(it['gap_to_avg'], '+.2f', '%')}"})
     if alerts and push_notify_enabled(cfg):
         title = f"【ETF 资金预警】{datetime.now().strftime('%H:%M')} {len(alerts)} 条"
         body = ""
         for a in alerts:
             body += f"\n- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜{a['reason']}"
-        body += ("\n\n口径：主力净流入＝东财大单口径；ABR＝主动买占比；溢价＝场内价/IOPV−1。\n"
+        srcs = {a.get("source") for a in alerts}
+        src_label = ("新浪四档大单" if srcs == {"sina"}
+                     else "腾讯内外盘代理（仅参考）" if srcs == {"tencent_proxy"}
+                     else "新浪四档大单/腾讯代理（混口径，以条目来源为准）")
+        body += (f"\n\n口径：主力净流入＝{src_label}；ABR＝主动买占比；溢价＝场内价/IOPV−1。\n"
                  "ETF 为 T+1，当日买入不可当日卖出；封板标的只做次日承接判断。")
         try:
             notifications.add(title, body, [], kind="etf")
@@ -994,7 +1049,10 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
     result = {"success": True, "date": today, "window_ok": True, "items": items,
               "time": datetime.now().isoformat(timespec="seconds")}
     try:  # 落盘：收盘后页面仍能看到"今天的竞价长什么样"
-        _AUC_FILE.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        # 原子写：进程若在写一半时被杀，半截 JSON 会让下次读取全部失效。
+        _tmp = _AUC_FILE.with_name(_AUC_FILE.name + ".tmp")
+        _tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        _tmp.replace(_AUC_FILE)
     except Exception:  # noqa: BLE001
         pass
     act = [x for x in items if x["advice"] in ("buy", "sell", "watch")]

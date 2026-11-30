@@ -57,7 +57,9 @@ const fmtYi = (v?: number | null) =>
 /** 主力净额（亿） */
 const flowNet = (code: string) => {
   const f = flowMap.value[code]
-  return f ? fmtYi(f.prime_net_yi) : '--'
+  if (!f) return '--'
+  // * 表示东财报表还停在上一交易日（盘前常见），结论只能当昨日参考
+  return fmtYi(f.prime_net_yi) + (f.stale ? '*' : '')
 }
 const flowNetColor = (code: string) => {
   const f = flowMap.value[code]
@@ -264,6 +266,14 @@ onMounted(loadData)
         </ElTableColumn>
         <ElTableColumn label="量比" width="75" align="right" prop="volume_ratio" />
         <ElTableColumn label="主力资金" width="140" align="right">
+          <template #header>
+            <ElTooltip
+              content="主力净额（超大单净+大单净）＋现价相对主力20日成本；带 * 表示东财报表尚未更新到当日，只能当昨日参考"
+              placement="top"
+            >
+              <span class="cursor-help border-b border-dashed border-gray-400">主力资金</span>
+            </ElTooltip>
+          </template>
           <template #default="{ row }">
             <div :style="{ color: flowNetColor(row.code) }">{{ flowNet(row.code) }}</div>
             <div v-if="flowCost(row.code)" class="text-xs" :style="{ color: flowCostColor(row.code) }">

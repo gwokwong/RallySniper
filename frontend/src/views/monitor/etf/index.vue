@@ -31,6 +31,9 @@ const fundScope = ref<'pool' | 'global'>('pool')
 const fundItems = ref<EtfFundItem[]>([])
 const fundLoading = ref(false)
 const fundTime = ref('')
+/** 本批数据口径（降级到腾讯代理时必须让用户看见，否则会误信分数） */
+const fundSource = ref<'sina' | 'eastmoney' | 'tencent_proxy' | 'mixed' | 'none' | ''>('')
+const fundDegraded = ref(false)
 const auction = ref<EtfAuctionItem[]>([])
 const auctionNote = ref('')
 
@@ -108,12 +111,32 @@ const loadHotlist = async () => {
 }
 
 /** 资金监控（池内/全市场） */
+/** 数据口径徽标文案：代理口径是降级路径，必须显式标出 */
+const fundSourceLabel = computed(() => {
+  switch (fundSource.value) {
+    case 'sina':
+      return '新浪四档大单'
+    case 'eastmoney':
+      return '东财大单'
+    case 'tencent_proxy':
+      return '腾讯代理·降级'
+    case 'mixed':
+      return '混口径'
+    case 'none':
+      return '无资金流数据'
+    default:
+      return ''
+  }
+})
+
 const loadFund = async () => {
   fundLoading.value = true
   try {
     const r = await monitorApi.etfFund(fundScope.value, 20)
     fundItems.value = r.items || []
     fundTime.value = (r.time || '').replace('T', ' ').slice(5, 16)
+    fundSource.value = r.source || ''
+    fundDegraded.value = !!r.degraded
   } finally {
     fundLoading.value = false
   }
@@ -270,6 +293,9 @@ onMounted(() => {
           <span class="font-bold">
             资金监控
             <el-tag size="small" type="info" class="ml-2">60 秒轮询</el-tag>
+            <el-tag v-if="fundSourceLabel" size="small" :type="fundDegraded ? 'warning' : 'success'" class="ml-1">
+              {{ fundSourceLabel }}
+            </el-tag>
             <span class="text-xs text-gray-400 ml-2">
               主动买占比 · 折溢价 · 量比 · 主力净额｜资金分 = 加权合成
             </span>
