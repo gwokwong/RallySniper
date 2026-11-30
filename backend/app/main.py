@@ -963,7 +963,9 @@ def etf_pool_add(payload: dict[str, Any]) -> dict[str, Any]:
     code = str(payload.get("code") or "").strip()
     if not code.isdigit() or len(code) != 6:
         raise HTTPException(status_code=400, detail="code 必须为6位数字")
-    return ok(etfwatch.pool_add(code, str(payload.get("name") or "")), "已加入池子")
+    r = etfwatch.pool_add(code, str(payload.get("name") or ""))
+    msg = "已在池内" if not r.get("success") else "已加入池子"
+    return ok(r, msg)
 
 
 @app.delete("/api/etf/pool/{code}")
@@ -987,9 +989,33 @@ def etf_holdings_toggle(code: str, cost: float | None = None) -> dict[str, Any]:
         msg = "已标记持仓——盘中跌破中轨将推送卖出预警"
         if cost:
             costs[code] = cost
-    from .config import update_config
-    update_config({"etf": {"etf_holdings": held, "etf_costs": costs}})
+    # 必须整体 save 而不是 update_config：_deep_merge 对 dict 逐键合并，
+    # pop 掉的成本键在磁盘上永远删不掉（取消持仓后成本残留的根因）。
+    cfg.etf.etf_holdings = held
+    cfg.etf.etf_costs = costs
+    save_config(cfg)
     return ok({"success": True, "code": code, "holdings": held, "costs": costs}, msg)
+
+
+@app.put("/api/etf/holdings/{code}/cost")
+def etf_holdings_cost(code: str, req: HoldingCostRequest) -> dict[str, Any]:
+    """单独修改持仓 ETF 的成本价（不动持仓标记）。cost<=0 表示清除成本。"""
+    code = code.zfill(6)
+    cfg = load_config()
+    held = {str(c).zfill(6) for c in (cfg.etf.etf_holdings or [])}
+    if code not in held:
+        raise HTTPException(status_code=400, detail="该 ETF 未标记为持仓")
+    costs = dict(cfg.etf.etf_costs or {})
+    if req.cost is None or req.cost <= 0:
+        costs.pop(code, None)
+        msg = "成本已清除"
+    else:
+        costs[code] = round(float(req.cost), 4)
+        msg = "成本价已更新"
+    # 同上：save_config 整体写盘，update_config 的逐键合并删不掉成本键
+    cfg.etf.etf_costs = costs
+    save_config(cfg)
+    return ok({"success": True, "code": code, "costs": costs}, msg)
 
 
 @app.post("/api/etf/scan")

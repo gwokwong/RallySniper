@@ -92,15 +92,60 @@ const doSearch = async () => {
 }
 
 const addToPool = async (row: EtfSearchItem) => {
-  await monitorApi.etfPoolAdd(row.code, row.name)
-  ElMessage.success(`${row.name || row.code} 已加入池子`)
+  const r: any = await monitorApi.etfPoolAdd(row.code, row.name)
+  if (r && r.success === false) ElMessage.info(`${row.name || row.code} 已在池内，无需重复添加`)
+  else ElMessage.success(`${row.name || row.code} 已加入池子`)
+  await loadData()
+}
+
+/** 询问买入成本。返回：undefined=取消（中止操作）；null=留空（只标记不记成本）；>0=成本 */
+const askCost = async (title: string): Promise<number | null | undefined> => {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '输入买入成本价（留空则只标记持仓、不记成本）', title,
+      { inputPattern: /^\d*\.?\d*$/, inputErrorMessage: '成本必须是数字', inputValue: '' }
+    )
+    const v = parseFloat(value)
+    return Number.isFinite(v) && v > 0 ? v : null
+  } catch { return undefined } // 取消
+}
+
+/** 搜索结果一步到位：入池 + 标记持仓（可选成本） */
+const addAndHold = async (row: EtfSearchItem) => {
+  const cost = await askCost(`标记 ${row.name || row.code} 持仓`)
+  if (cost === undefined) return
+  const r: any = await monitorApi.etfPoolAdd(row.code, row.name)
+  await monitorApi.etfHoldingsToggle(row.code, cost)
+  ElMessage.success(`${row.name || row.code} 已入池并标记持仓${cost ? `（成本 ${cost}）` : ''}${r?.success === false ? '，原本已在池内' : ''}`)
   await loadData()
 }
 
 const toggleHold = async (row: EtfPoolItem) => {
-  await monitorApi.etfHoldingsToggle(row.code)
-  ElMessage.success(row.in_position ? `${row.name} 已取消持仓标记` : `${row.name} 已标记持仓——跌破中轨将盘中预警`)
+  if (row.in_position) {
+    await monitorApi.etfHoldingsToggle(row.code)
+    ElMessage.success(`${row.name} 已取消持仓标记`)
+  } else {
+    const cost = await askCost(`标记 ${row.name} 持仓`)
+    if (cost === undefined) return
+    await monitorApi.etfHoldingsToggle(row.code, cost)
+    ElMessage.success(`${row.name} 已标记持仓${cost ? `（成本 ${cost}）` : ''}——跌破中轨将盘中预警`)
+  }
   await loadData()
+}
+
+/** 点击成本列修改（仅持仓标记的 ETF） */
+const editCost = async (row: EtfPoolItem) => {
+  if (!row.in_position) { ElMessage.info('只有标记持仓的 ETF 才有买入成本'); return }
+  try {
+    const { value } = await ElMessageBox.prompt('输入新的买入成本价', `修改 ${row.name} 成本`,
+      { inputValue: row.entry_price != null ? String(row.entry_price) : '',
+        inputPattern: /^\d*\.?\d*$/, inputErrorMessage: '成本必须是数字' })
+    const v = parseFloat(value)
+    if (!Number.isFinite(v) || v <= 0) { ElMessage.warning('已取消：成本需大于 0'); return }
+    await monitorApi.etfHoldingsCost(row.code, v)
+    ElMessage.success(`${row.name} 成本已更新为 ${v}`)
+    await loadData()
+  } catch { /* 取消 */ }
 }
 
 const removeFromPool = async (row: EtfPoolItem) => {
@@ -282,7 +327,11 @@ onMounted(() => {
           </template>
         </el-table-column>
         <el-table-column label="成本" width="90" align="center">
-          <template #default="{ row }">{{ row.entry_price ?? '--' }}</template>
+          <template #default="{ row }">
+            <span v-if="row.in_position" class="cost-edit" title="点击修改成本"
+                  @click="editCost(row as EtfPoolItem)">{{ row.entry_price ?? '未记' }}</span>
+            <span v-else>--</span>
+          </template>
         </el-table-column>
         <el-table-column label="浮盈" width="90" align="center">
           <template #default="{ row }">
@@ -312,10 +361,10 @@ onMounted(() => {
         <el-table-column label="操作" width="140" align="center">
           <template #default="{ row }">
             <el-button link :type="row.in_position ? 'warning' : 'success'" size="small"
-                       @click="toggleHold(row)">
+                       @click="toggleHold(row as EtfPoolItem)">
               {{ row.in_position ? '取消持有' : '标记持有' }}
             </el-button>
-            <el-button link type="danger" size="small" @click="removeFromPool(row)">移出</el-button>
+            <el-button link type="danger" size="small" @click="removeFromPool(row as EtfPoolItem)">移出</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -632,9 +681,10 @@ onMounted(() => {
                 <span :style="{ color: retColor(row.pct) }">{{ fmtRet(row.pct) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="100" align="center">
+            <el-table-column label="操作" width="170" align="center">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="addToPool(row)">加入池子</el-button>
+                <el-button link type="primary" size="small" @click="addToPool(row as EtfSearchItem)">入池</el-button>
+                <el-button link type="danger" size="small" @click="addAndHold(row as EtfSearchItem)">入池并持仓</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -673,3 +723,14 @@ onMounted(() => {
     </el-tabs>
   </div>
 </template>
+
+<style scoped>
+.cost-edit {
+  cursor: pointer;
+  border-bottom: 1px dashed var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+.cost-edit:hover {
+  opacity: 0.8;
+}
+</style>

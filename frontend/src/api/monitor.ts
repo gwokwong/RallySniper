@@ -580,7 +580,11 @@ export const monitorApi = {
   etfHotlist: (limit = 15) => request.get<{ pct: EtfSearchItem[]; volume: EtfSearchItem[]; n: number }>({ url: '/api/etf/hotlist', params: { limit } }),
   etfPoolAdd: (code: string, name = '') => request.post<any>({ url: '/api/etf/pool', data: { code, name } }),
   etfPoolRemove: (code: string) => request.del<any>({ url: `/api/etf/pool/${code}` }),
-  etfHoldingsToggle: (code: string) => request.post<any>({ url: `/api/etf/holdings/${code}` }),
+  etfHoldingsToggle: (code: string, cost?: number | null) =>
+    request.post<any>({ url: `/api/etf/holdings/${code}`, params: cost ? { cost } : {} }),
+  /** 单独修改持仓 ETF 成本价（不动持仓标记）；cost<=0 清除 */
+  etfHoldingsCost: (code: string, cost: number) =>
+    request.put<any>({ url: `/api/etf/holdings/${code}/cost`, data: { cost } }),
   etfScan: () => request.post<any>({ url: '/api/etf/scan' }),
   etfRefresh: () => request.post<any>({ url: '/api/etf/refresh' }),
   /** 资金监控：scope=pool 池内画像／global 全市场资金榜 */
