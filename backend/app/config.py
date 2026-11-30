@@ -514,7 +514,7 @@ class EtfConfig(BaseModel):
     trail_drawdown: float = Field(default=2.0, ge=0.5, le=10.0, description="回撤提醒的回落幅度(%)：自当日高点回落达此值")
     rapid_enabled: bool = Field(default=True,
                                 description="盘中急跌预警：持仓ETF较昨收下跌≥rapid_drop_pct即推送（比破中轨更快触发，持仓者当日可卖）")
-    rapid_drop_pct: float = Field(default=4.0, ge=1.0, le=15.0, description="急跌预警跌幅门槛(%)：ETF单日-4%已属大幅波动")
+    rapid_drop_pct: float = Field(default=3.0, ge=1.0, le=15.0, description="急跌预警跌幅门槛(%)：ETF单日-3%已属大幅波动（用户校准：3个点就要）")
     spike_enabled: bool = Field(default=True,
                                 description="冲高兑现区提醒：持仓ETF较昨收上涨≥spike_pct即推送（兑现区口径：急拉后回落概率大，"
                                             "2026-11-30 半导体ETF单日+10%场景即此）")
