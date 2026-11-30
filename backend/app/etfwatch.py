@@ -448,6 +448,21 @@ def scan(push: bool = True) -> dict[str, Any]:
                      + (f"｜命中:{'/'.join(hits[:4])}" if hits else "｜无命中"))
         body += ("\n\n点火档位：" + ("全仓档×1.0" if tier_factor == 1.0 else "试错档×0.25")
                  + f"（点火溢价 {ign.get('median')}%）")
+        # 明日开盘检查清单（L1 追入窗口 + 破中轨持仓），让次日 9:35 的动作有预案
+        pend = [(c2, r2["launch_pending"]) for c2, r2 in state.items()
+                if isinstance(r2, dict) and r2.get("launch_pending", {}).get("date") == today
+                and not r2["launch_pending"].get("consumed")]
+        below_mid = [(it["name"], it["code"]) for it in items
+                     if it["flags"]["in_pos"] and it["readings"].get("bb_mid")
+                     and it["price"] < it["readings"]["bb_mid"]]
+        if pend or below_mid:
+            body += "\n\n【明日开盘检查清单】"
+            if pend:
+                body += "\n- L1追入窗口待检（次日高开≥1%追入 / 低开≤-1%勿接）：" \
+                        + "、".join(f"{c2}" for c2, _p in pend)
+            if below_mid:
+                body += "\n- 持仓已在中轨下方（明日收盘复核不收回 → 卖出确认）：" \
+                        + "、".join(f"{n}({c2})" for n, c2 in below_mid)
         body += "\nT+1：信号收盘确认、次日执行；纸面跟踪非实际持仓，不构成投资建议。"
         try:
             notifications.add(title, body, signals, kind="etf")
@@ -1113,6 +1128,8 @@ _intraday_alerted: set[str] = set()
 _intraday_date: str | None = None
 _intraday_peak: dict[str, float] = {}   # code -> 当日盘中最高价（保护类预警的峰值锚点）
 _vwap_side: dict[str, str] = {}          # code -> above/at/below（分时均线攻防状态）
+_spot_fail_streak = 0                    # 行情源连续失败轮数（降级自愈告警用）
+_degrade_alerted_date: str | None = None
 
 
 def _warn_if_no_quote(pool: list[tuple[str, str]], spot: dict[str, dict[str, Any]],
@@ -1162,6 +1179,32 @@ def intraday_check() -> dict[str, Any]:
         _intraday_date = today
     spot = spot_map()  # 按码取数（腾讯优先），东财限流不再整段静默
     _warn_if_no_quote(_pool_codes(), spot, today)
+    # 行情源降级自愈告警：连续失败≥2轮 → 当日首次推送降级警报；恢复后推送恢复通知。
+    # 今晨教训（2026-11-30）：东财限流使预警整段静默，必须让系统"生病自己喊"。
+    global _spot_fail_streak, _degrade_alerted_date
+    if not spot:
+        _spot_fail_streak += 1
+        if _spot_fail_streak >= 2 and _degrade_alerted_date != today:
+            _degrade_alerted_date = today
+            try:
+                notifications.add(f"【⚠️行情源降级】{today} ETF盘中预警暂停", 
+                                  "东财+腾讯行情源连续2轮不可用，ETF盘中买卖预警暂停直到恢复。"
+                                  "个股预警不受影响。恢复后会再通知。", [], kind="etf")
+                if load_config().notification:
+                    notifier.broadcast(load_config().notification, 
+                                       f"【⚠️行情源降级】{today} ETF盘中预警暂停",
+                                       "东财+腾讯均不可用，恢复后自动通知。", [])
+            except Exception:  # noqa: BLE001
+                pass
+    else:
+        if _spot_fail_streak >= 2 and _degrade_alerted_date == today:
+            _degrade_alerted_date = None
+            try:
+                notifications.add(f"【✅行情源恢复】{today} ETF盘中预警重新上线",
+                                  "行情源已恢复，ETF盘中买卖预警继续。", [], kind="etf")
+            except Exception:  # noqa: BLE001
+                pass
+        _spot_fail_streak = 0
     bars = _load_bars()
     state = _load_state()
     # L1 pending 激活窗口：pending.date == 今日的上一交易日（次日才有效，过期作废）
