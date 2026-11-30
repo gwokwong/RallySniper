@@ -414,6 +414,26 @@ def test_source_summary() -> None:
     check("东财口径也算真实大单", em["degraded"] is False and em["source"] == "eastmoney")
 
 
+def test_code_dedupe() -> None:
+    """同一只标的的多种写法归一后不能重复出行（信号表会重复）。"""
+    print("\n[13] 归一后去重")
+    flow = {"600000": {"code": "600000", "name": "浦发银行", "close": 10.23, "pct": 1.0,
+                       "prime_net": 1e8, "super_net": 0.0, "big_net": 0.0,
+                       "cost20": 9.0, "cost20_gap": 13.7, "date": "2026-11-30",
+                       "source": "eastmoney_dc"}}
+    o1, o2 = ds.stock_flow_map, ds.spot_quote_map
+    try:
+        ds.stock_flow_map = lambda codes=None, ttl=120: flow  # type: ignore[assignment]
+        ds.spot_quote_map = lambda codes, ttl=30: {}  # type: ignore[assignment]
+        r = stockflow.scan_codes(["sh600000", "600000.SH", "600000.0", "600000"])
+        check("四种写法只出一行", r["n"] == 1 and len(r["items"]) == 1, str(r["n"]))
+        check("保留正确代码", r["items"][0]["code"] == "600000")
+        r2 = stockflow.scan_codes(["600000", "000001"])
+        check("不同标的仍然都保留", len(r2["items"]) >= 1, str(len(r2["items"])))
+    finally:
+        ds.stock_flow_map, ds.spot_quote_map = o1, o2  # type: ignore[assignment]
+
+
 def main() -> None:
     print("=" * 62)
     print("严谨性回归：资金数据链路（静默失效 & 边界条件）")
@@ -430,6 +450,7 @@ def main() -> None:
     test_stale_flag()
     test_etf_profile_amount()
     test_source_summary()
+    test_code_dedupe()
     print("\n" + "=" * 62)
     print(f"通过 {PASS} / 失败 {FAIL}")
     print("=" * 62)

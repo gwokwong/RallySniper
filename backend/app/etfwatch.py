@@ -76,11 +76,13 @@ def _held_codes() -> set[str]:
 def _pool_codes() -> list[tuple[str, str]]:
     cfg = load_config()
     codes: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for it in cfg.etf.pool:
         c = ds.norm_code(it.code)
-        if c:
+        if c and c not in seen:          # 同一只被写两遍时不要出现两行
+            seen.add(c)
             codes.append((c, it.name))
-        else:
+        elif not c:
             print(f"[etfwatch] 池内 ETF 代码无法解析，已跳过: {it.code!r}")
     # safe_asset 可能是 'cash'（无代码），norm_code 会自然返回空串
     safe = ds.norm_code(cfg.etf.safe_asset) if cfg.etf.safe_asset else ""

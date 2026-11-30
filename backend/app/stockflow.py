@@ -163,7 +163,9 @@ def scan_codes(codes: list[str] | set[str] | None, scope: str = "codes") -> dict
     """按给定代码批量出资金画像（1 次东财 filter + 1 次腾讯行情）。"""
     # 统一清洗：'sh600000' / '600000.SH' / None 都要能落到 6 位数字代码，
     # 否则会拼出接口查不到的假代码并静默消失。
-    want = [c for c in (ds.norm_code(x) for x in (codes or [])) if c]
+    # 同时保序去重：'sh600000,600000.SH,600000.0' 归一后是同一只，
+    # 不去重会在信号表里重复出现多行。
+    want = list(dict.fromkeys(c for c in (ds.norm_code(x) for x in (codes or [])) if c))
     if not want:
         return {"scope": scope, "n": 0, "items": [],
                 "time": datetime.now().isoformat(timespec="seconds")}
