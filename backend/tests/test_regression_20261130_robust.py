@@ -129,6 +129,25 @@ def test_tdx_nonblocking() -> None:
         r3 = tdxwatch.latest_signals(block=True)
         check("block=True 同步返回结果", r3.get("signals") and not r3.get("computing"))
         check("block=True 只算一份", calls["n"] == 1, f"calls={calls['n']}")
+
+        # 算失败后 60 秒内不再重开线程（否则每次刷页面都重算 25 秒，把 CPU 钉死）
+        tdxwatch._latest_cache = None
+
+        def boom(ds_, d, window):
+            raise RuntimeError("数据源坏掉")
+        tdxwatch._compute_latest = boom
+        tdxwatch._compute_state.update({"running": False, "since": 0.0,
+                                        "error": None, "failed_at": 0.0})
+        tdxwatch.latest_signals(block=False)          # 第一次：起线程并失败
+        for _ in range(30):
+            if tdxwatch._compute_state.get("error"):
+                break
+            time.sleep(0.05)
+        check("失败被记录（前端可见 error）", bool(tdxwatch._compute_state.get("error")))
+        kicked = tdxwatch._kick_background(dates, "2026-11-30", 5)
+        check("失败后 60 秒内不再重算", kicked is False)
+        r4 = tdxwatch.latest_signals(block=False)
+        check("失败态返回 computing 且不抛异常", r4.get("computing") is True)
     finally:
         (tdxwatch._compute_latest, tdxwatch._load_disk_cache,
          tdxwatch._save_disk_cache, tdxwatch.CACHE_FILE) = orig

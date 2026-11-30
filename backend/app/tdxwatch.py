@@ -256,6 +256,7 @@ def _compute_and_store(dates: list[str], d: str, window: int) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         with _lock:
             _compute_state["error"] = str(exc)[:200]
+            _compute_state["failed_at"] = time.time()
         print(f"[tdxwatch] latest_signals 计算失败: {str(exc)[:120]}")
         raise
     finally:
@@ -264,11 +265,19 @@ def _compute_and_store(dates: list[str], d: str, window: int) -> dict[str, Any]:
 
 
 def _kick_background(dates: list[str], d: str, window: int) -> bool:
-    """后台计算（幂等）：已在算就返回 False，避免 N 个请求算 N 份。"""
+    """后台计算（幂等）：已在算就返回 False，避免 N 个请求算 N 份。
+
+    刚失败过的 60 秒内也不再重开：数据源坏掉时若每次刷新页面都重算 25 秒，
+    等于把一台机器持续钉在满核上（错误本身不会因为重算而自愈）。
+    """
     with _lock:
-        if _compute_state["running"] and time.time() - _compute_state["since"] < _COMPUTE_STALE_SECONDS:
+        now = time.time()
+        if _compute_state["running"] and now - _compute_state["since"] < _COMPUTE_STALE_SECONDS:
             return False
-        _compute_state.update({"running": True, "since": time.time(), "error": None})
+        failed_at = _compute_state.get("failed_at") or 0.0
+        if _compute_state.get("error") and now - failed_at < 60:
+            return False
+        _compute_state.update({"running": True, "since": now, "error": None})
     t = threading.Thread(target=lambda: _compute_and_store(dates, d, window),
                          name="tdx-latest", daemon=True)
     t.start()
