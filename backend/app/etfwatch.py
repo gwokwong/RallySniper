@@ -77,6 +77,65 @@ def _pool_codes() -> list[tuple[str, str]]:
     return codes
 
 
+def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """池内 ETF 实时快照：全市场快照优先，缺失标的按码补（腾讯 qt.gtimg.cn）。
+
+    原来盘中三处都直接用 `ds.etf_spot()`——东方财富单接口，一旦被限流就返回
+    空列表，`intraday_check` 里 `if not q ... continue` 会把整池跳过，
+    **ETF 盘中买卖预警整段静默失效**（2026-11-30 实测：池内 9 只、持仓 4 只，
+    东财限流时 alerts=0 且无任何报错）。
+
+    现在的取数顺序：
+      1) `ds.etf_spot()` 全市场快照——字段最全（含量比/换手），命中即用；
+      2) 池内仍有缺失（或整源被限流）→ `ds.spot_quote_map()` 按码补，
+         走腾讯 qt.gtimg.cn，不限流、含量比（个股卖出链路一直在用）。
+
+    池子通常 10 只以内，第 2 步最多一个请求，盘中 5 分钟轮询成本可忽略。
+    字段名沿用原 `etf_spot` 的约定（pct/vr/turnover），调用方无需改动。
+    """
+    want = sorted({str(c).zfill(6) for c in (codes or [c for c, _ in _pool_codes()])})
+    if not want:
+        return {}
+    want_set = set(want)
+    out: dict[str, dict[str, Any]] = {}
+
+    # 1) 全市场快照（东财；限流时返回空列表）
+    try:
+        for x in ds.etf_spot(30) or []:
+            code = str(x.get("code") or "").zfill(6)
+            if code in want_set and x.get("price"):
+                out[code] = {"code": code, "name": x.get("name"), "price": x.get("price"),
+                             "pre_close": x.get("pre_close"), "pct": x.get("pct"),
+                             "vr": x.get("vr"), "turnover": x.get("turnover"),
+                             "volume": x.get("volume"), "source": "eastmoney"}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[etfwatch] 全市场ETF快照失败，改按码取数: {exc}")
+
+    # 2) 缺失标的按码补（腾讯优先）
+    missing = [c for c in want if c not in out]
+    if missing:
+        try:
+            fill = ds.spot_quote_map(missing) or {}
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etfwatch] ETF按码行情获取失败: {exc}")
+            fill = {}
+        for code, q in fill.items():
+            if not q.get("price"):
+                continue
+            out[code] = {
+                "code": code,
+                "name": q.get("name"),
+                "price": q.get("price"),
+                "pre_close": q.get("pre_close"),
+                "pct": q.get("change_pct"),
+                "vr": q.get("volume_ratio"),
+                "turnover": q.get("turnover"),
+                "volume": q.get("volume"),
+                "source": q.get("source"),
+            }
+    return out
+
+
 def _load_bars(force: bool = False) -> dict[str, pd.DataFrame]:
     global _bars, _bars_loaded
     with _lock:
@@ -474,6 +533,35 @@ _intraday_alerted: set[str] = set()
 _intraday_date: str | None = None
 
 
+def _warn_if_no_quote(pool: list[tuple[str, str]], spot: dict[str, dict[str, Any]],
+                      today: str) -> None:
+    """整池取不到行情时报警：宁可发一条「数据源挂了」，也不要让人以为今天没信号。
+
+    盘中预警的静默失效是最危险的失败模式——界面正常、进程正常、邮件为零，
+    用户会误判成「今天没有买卖点」。所以只要整池行情为空就明确告警一次（每日一次）。
+    """
+    if not pool:
+        return
+    if any((spot.get(c) or {}).get("price") for c, _ in pool):
+        return
+    key = f"noquote:{today}"
+    if key in _intraday_alerted:
+        return
+    _intraday_alerted.add(key)
+    title = "【ETF 盘中预警·行情中断】整池取不到实时价，预警本轮停摆"
+    body = (f"{today} 池内 {len(pool)} 只 ETF 全部取不到实时价，本轮盘中买卖预警已跳过。\n"
+            f"常见原因：行情源限流、网络中断、交易时段判断错误。\n"
+            f"数据恢复后自动继续，无需重启；若持续收到本条，请检查服务器网络。")
+    try:
+        cfg = load_config()
+        notifications.add(title, body, [], kind="etf")
+        if cfg.notification:
+            notifier.broadcast(cfg.notification, title, body, [])
+        print(f"[etfwatch] 整池无行情告警已发送（{len(pool)} 只）")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[etfwatch] 无行情告警发送失败: {exc}")
+
+
 def intraday_check() -> dict[str, Any]:
     """盘中预警层（预警≠确认，执行以 15:20 收盘复核为准）：
 
@@ -489,7 +577,8 @@ def intraday_check() -> dict[str, Any]:
     if _intraday_date != today:
         _intraday_alerted.clear()
         _intraday_date = today
-    spot = {x["code"]: x for x in ds.etf_spot(30)}
+    spot = spot_map()  # 按码取数（腾讯优先），东财限流不再整段静默
+    _warn_if_no_quote(_pool_codes(), spot, today)
     bars = _load_bars()
     state = _load_state()
     # L1 pending 激活窗口：pending.date == 今日的上一交易日（次日才有效，过期作废）
@@ -586,7 +675,7 @@ def freeze_intraday() -> dict[str, Any]:
         return {"success": False, "error": "未启用", "hits": []}
     today_raw = str(ds.effective_trading_date()["date"])
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
-    spot = {x["code"]: x for x in ds.etf_spot(30)}
+    spot = spot_map()  # 按码取数（腾讯优先），东财限流不再整段静默
     bars = _load_bars()
     hits: list[dict[str, Any]] = []
     for code, name in _pool_codes():

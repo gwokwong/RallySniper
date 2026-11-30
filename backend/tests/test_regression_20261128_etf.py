@@ -169,6 +169,11 @@ try:
         print("[6c] L1 启动日 → 次日追入窗口/假突破")
         import app.replay as _rp
         ORIG_TD = _rp.trading_dates
+        # 持仓与本用例无关：真实配置里 588000 是手工登记的 etf_holdings，
+        # 而 L1 pending 只在「未持仓」时落状态（已持仓不需要追入窗口）。
+        # 不打桩就会依赖用户当前持仓，换个账户跑就 KeyError（脆弱依赖）。
+        ORIG_HELD = ew._held_codes
+        ew._held_codes = lambda: set()
         _rp.trading_dates = lambda: ["2026-03-20", "2026-03-21", "2026-03-23"]
         try:
             # L1 日：末日放量+5.5% 收在20日新高（一字式 high=close 保证新高判定）
@@ -214,6 +219,7 @@ try:
             check("过期 pending 不触发", len(old) == 0)
         finally:
             _rp.trading_dates = ORIG_TD
+            ew._held_codes = ORIG_HELD
             ew._intraday_alerted.clear()
 
         # ----------------------------- 7. 配置默认值 -----------------------------

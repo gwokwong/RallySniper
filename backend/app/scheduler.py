@@ -552,21 +552,43 @@ def _lanban_evening_job() -> None:
         rows = []
         for c in cands[:15]:
             tag = "⭐二进三" if c["streak"] == 2 else ("⭐三进四" if c["streak"] == 3 else f"{c['streak']}板")
+            grade, cond = lanban.seal_note(c)
             lines.append(f"- {tag} {c['name']}({c['code']}) {c['industry']}｜昨收{c['t1_close']}"
-                         f"｜接力确认价 {c['limit_px']}｜昨日放量{c['vol_ratio_1d']}倍")
+                         f"｜确认价 {c['limit_px']}｜量能{c['vol_ratio_1d']}倍"
+                         f"｜换手{c.get('turnover_pct') if c.get('turnover_pct') is not None else '--'}%"
+                         f"｜封板确定性【{grade}】")
             rows.append({"strategy": "烂板接力", "stage": "watch", "stage_label": tag,
                          "code": c["code"], "name": c["name"], "price": c["t1_close"],
                          "change_pct": 0,
-                         "reasons": [f"接力确认价{c['limit_px']}（触及=封板接力）",
-                                     f"昨日放量{c['vol_ratio_1d']}倍换手", f"行业{c['industry']}"]})
-        lines.append("\n纪律：明日高开秒板/上午封板参与（竞价高开2~7%为承接区）；下午板不打；"
-                     "封不住次日离场；高位低开必死。")
+                         "reasons": [f"确认价{c['limit_px']}（触及=封板接力）",
+                                     f"量能{c['vol_ratio_1d']}倍·换手{c.get('turnover_pct')}%",
+                                     f"封板确定性{grade}", f"行业{c['industry']}"]})
+        lines.append("\n纪律（5 年打板回测口径）：明日竞价高开≥5% 才考虑（缩量锁仓板炸板率 25.5%、"
+                     "打板期望 +0.9%、胜率 61%）；高开 2~7% 是鸡肋区（期望 -3.0~-3.8%），不碰；"
+                     "低开直接剔除；下午板不打；封不住次日离场。")
+        watch = []
+        try:
+            watch = lanban.first_board_watch(10)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[scheduler] 一进二观察名单失败: {exc}")
+        if watch:
+            lines.append("\n【一进二·超跌首板观察】只观察主线，不发买入提醒"
+                         "（回测：一进二次日开盘买全样本 -0.51%，仅「低位」分档为正）")
+            for x in watch:
+                lines.append(f"- {x['name']}({x['code']}) {x['industry']}｜收{x['close']}"
+                             f"｜距20日高{x['dist20h']}%｜前5日{x['pre5']}%｜量能{x['vr5']}倍"
+                             f"｜观察分{x['score']}")
+                rows.append({"strategy": "一进二观察", "stage": "watch", "stage_label": "超跌首板",
+                             "code": x["code"], "name": x["name"], "price": x["close"],
+                             "change_pct": x["pct"],
+                             "reasons": [f"距20日高{x['dist20h']}%", f"前5日{x['pre5']}%",
+                                         f"量能{x['vr5']}倍", f"行业{x['industry']}"]})
         title = f"【烂板接力·次日候选】{len(cands)} 只（盘后名单）"
         body = "\n".join(lines)
         notifications.add(title, body, rows, kind="pattern")
         if cfg2.notification:
             notifier.broadcast(cfg2.notification, title, body, rows)
-        print(f"[scheduler] 烂板接力盘后候选已发送: {len(cands)} 只")
+        print(f"[scheduler] 烂板接力盘后候选已发送: {len(cands)} 只 + 一进二观察 {len(watch)} 只")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 烂板接力盘后失败: {exc}")
 
@@ -587,7 +609,9 @@ def _lanban_auction_job() -> None:
         if not snap:
             print("[scheduler] 烂板接力竞价: 行情不可用")
             return
-        zones = {"承接区(高开2~7%)": [], "一字/超高开(拿不到)": [], "平开观望(0~2%)": [], "弱势低开(不接力)": []}
+        zones: dict[str, list[dict[str, Any]]] = {
+            "秒板区(高开≥7%)": [], "强承接区(5~7%)": [], "鸡肋区(2~5%)": [],
+            "弱势区(0~2%)": [], "低开剔除(<0)": []}
         rows = []
         for c in cands:
             q = snap.get(c["code"]) or {}
@@ -597,32 +621,44 @@ def _lanban_auction_job() -> None:
             g = float(pct)
             limit_px = float(c["limit_px"])
             price = float(q.get("price") or 0)
-            opened_lim = float(q.get("open") or 0) >= limit_px * 0.995
-            if opened_lim or g >= 9.5:
-                zone = "一字/超高开(拿不到)"
-            elif 2 <= g <= 7:
-                zone = "承接区(高开2~7%)"
+            if g >= 7:
+                zone = "秒板区(高开≥7%)"
+            elif g >= 5:
+                zone = "强承接区(5~7%)"
+            elif g >= 2:
+                zone = "鸡肋区(2~5%)"
             elif g >= 0:
-                zone = "平开观望(0~2%)"
+                zone = "弱势区(0~2%)"
             else:
-                zone = "弱势低开(不接力)"
-            zones[zone].append({**c, "gap": round(g, 2), "price": round(price, 2)})
+                zone = "低开剔除(<0)"
+            grade, _ = lanban.seal_note(c)
+            zones[zone].append({**c, "gap": round(g, 2), "price": round(price, 2), "grade": grade})
             rows.append({"strategy": "烂板接力", "stage": "watch",
                          "stage_label": zone.split("(")[0], "code": c["code"], "name": c["name"],
                          "price": round(price, 2), "change_pct": round(g, 2),
-                         "reasons": [f"接力确认价{limit_px}（今日触及=封板接力）"]})
+                         "reasons": [f"确认价{limit_px}（今日触及=封板接力）",
+                                     f"竞价{g:+.2f}%", f"封板确定性{grade}"]})
         lines = [f"竞价撮合读数 {now_hm}（竞价价格，供 9:25 前下单参考）："]
-        order = ["承接区(高开2~7%)", "一字/超高开(拿不到)", "平开观望(0~2%)", "弱势低开(不接力)"]
+        order = ["秒板区(高开≥7%)", "强承接区(5~7%)", "鸡肋区(2~5%)", "弱势区(0~2%)", "低开剔除(<0)"]
+        exp = {"秒板区(高开≥7%)": "炸板率 26%（二进三）/34%（一进二），打板期望 +0.8%/+0.2%——最强但常买不到，"
+                              "只在炸板回封时接",
+               "强承接区(5~7%)": "炸板率 42~52%，打板期望 -1.8~-3.0%——缩量锁仓板可放宽，其余不碰",
+               "鸡肋区(2~5%)": "炸板率 44~55%，打板期望 -1.7~-3.5%——能买到但期望为负，本报告最该回避的区间",
+               "弱势区(0~2%)": "晋级率仅 8~18%，不接力",
+               "低开剔除(<0)": "晋级率 4~10%，隔夜资金不认可，直接剔除"}
         for z in order:
             items = sorted(zones[z], key=lambda x: -x["gap"])
-            if items:
-                lines.append(f"【{z}】{len(items)} 只：")
-                for x in items[:10]:
-                    lines.append(f"- {x['name']}({x['code']}) 竞价{x['price']} {x['gap']:+.2f}%"
-                                 f"｜接力确认价{x['limit_px']}｜{x['streak']}进{x['streak']+1}")
-        lines.append("\n纪律：承接区可竞价买入（规则5 高开秒板进）；一字/超高开拿不到也不追；"
-                     "低开不接力（规则6 高位低开必死）。买入后以 45 秒快车道封板确认+第3次放量离场。")
-        title = f"【烂板接力·竞价提醒】{now_hm} 承接区 {len(zones['承接区(高开2~7%)'])} 只可关注"
+            if not items:
+                continue
+            lines.append(f"【{z}】{len(items)} 只（{exp[z]}）：")
+            for x in items[:10]:
+                lines.append(f"- {x['name']}({x['code']}) 竞价{x['price']} {x['gap']:+.2f}%"
+                             f"｜确认价{x['limit_px']}｜{x['streak']}进{x['streak']+1}"
+                             f"｜封板确定性【{x['grade']}】")
+        lines.append("\n纪律（5 年打板回测）：只在「高开≥5% 且缩量锁仓」或「高开≥7% 炸板回封」两种情形下出手；"
+                     "2~7% 不追（负期望）；低开不接力；下午板不打；封不住次日离场。回封确认后仍以 45 秒快车道守。")
+        title = (f"【烂板接力·竞价提醒】{now_hm} 秒板区 {len(zones['秒板区(高开≥7%)'])} / "
+                 f"强承接 {len(zones['强承接区(5~7%)'])} 只")
         body = "\n".join(lines)
         notifications.add(title, body, rows, kind="pattern")
         if cfg2.notification:
@@ -1114,6 +1150,43 @@ def _sell_job(mode: str) -> None:
         print(f"[scheduler] 持仓卖出{mode}提醒失败: {exc}")
 
 
+def _close_window_job() -> None:
+    """尾盘补扫（14:56 / 14:58）：补上定时器永远覆盖不到的收盘三分钟。
+
+    `CronTrigger(minute="*/N")` + `hour="9-14"` 最晚只到 14:55，而 A 股 14:57
+    起进入收盘集合竞价（不可撤单），是当日**最后一个能卖出的窗口**——卖出
+    风控恰好在这个窗口没有一次扫描（2026-11-30 审计确认的缺口）。
+
+    三个子任务都有各自的去重（sellwatch 的 sent_keys 按「日+模式+代码+策略」、
+    ETF 的 _intraday_alerted 按「代码:方向」），重复调用只会补上漏掉的，不会刷屏。
+    """
+    try:
+        if ds.market_status()["status"] != "trading":
+            return
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 尾盘补扫·时段判断失败: {exc}")
+        return
+    try:
+        _sell_job("intraday")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 尾盘补扫·持仓卖出失败: {exc}")
+    try:
+        _pattern_job()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 尾盘补扫·形态监控失败: {exc}")
+    try:
+        cfg = load_config()
+        if cfg.etf.enabled and cfg.etf.intraday_enabled:
+            _etf_intraday_job()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 尾盘补扫·ETF预警失败: {exc}")
+
+
+def _close_window_cron() -> CronTrigger:
+    """尾盘补扫时点：收盘集合竞价前 14:56 与竞价中的 14:58。"""
+    return CronTrigger(hour=14, minute="56,58", timezone="Asia/Shanghai")
+
+
 def _ignition_job() -> None:
     """点火盘中监控：连续确认即提醒；可选点火即扫描（默认关）。"""
     try:
@@ -1162,6 +1235,11 @@ def start() -> dict[str, Any]:
             _sell_job,
             trigger=CronTrigger(hour=int(ch), minute=int(cm), timezone="Asia/Shanghai"),
             args=["confirm"], id="sell_confirm", max_instances=1, coalesce=True,
+        )
+        # 收盘三分钟补扫：14:57-15:00 是集合竞价，cron 的 */N 覆盖不到
+        _scheduler.add_job(
+            _close_window_job, trigger=_close_window_cron(),
+            id="close_window", max_instances=1, coalesce=True,
         )
         _scheduler.add_job(
             _ignition_job,
@@ -1327,6 +1405,12 @@ def refresh() -> dict[str, Any]:
             _sell_job,
             trigger=CronTrigger(hour=int(ch), minute=int(cm), timezone="Asia/Shanghai"),
             args=["confirm"], id="sell_confirm", max_instances=1, coalesce=True,
+        )
+        if _scheduler.get_job("close_window"):
+            _scheduler.remove_job("close_window")
+        _scheduler.add_job(
+            _close_window_job, trigger=_close_window_cron(),
+            id="close_window", max_instances=1, coalesce=True,
         )
         if _scheduler.get_job("ignition_watch"):
             _scheduler.remove_job("ignition_watch")

@@ -544,7 +544,10 @@
           <template #header>
             <div class="flex items-center justify-between">
               <span class="font-semibold">邮件通知（唯一通知方式）</span>
-              <ElButton size="small" :loading="testing" @click="testMail">发送测试邮件</ElButton>
+              <div class="flex gap-2">
+                <ElButton size="small" :loading="verifying" @click="verifyMail">通道自检</ElButton>
+                <ElButton size="small" type="primary" :loading="testing" @click="testMail">发送测试邮件</ElButton>
+              </div>
             </div>
           </template>
           <ElForm label-position="top" size="small">
@@ -564,6 +567,14 @@
                 </ElFormItem>
               </ElCol>
             </ElRow>
+            <ElFormItem label="加密方式">
+              <ElSelect v-model="mailConfig.smtp_security" style="width:100%">
+                <ElOption label="自动（465→SSL / 587→STARTTLS / 其他→明文，失败自动降级重试）" value="auto" />
+                <ElOption label="强制 SSL（465）" value="ssl" />
+                <ElOption label="强制 STARTTLS（587）" value="starttls" />
+                <ElOption label="强制明文（25，部分内网邮箱）" value="plain" />
+              </ElSelect>
+            </ElFormItem>
             <ElFormItem label="发件邮箱账号">
               <ElInput v-model="mailConfig.smtp_user" placeholder="如 yourname@qq.com" />
             </ElFormItem>
@@ -583,7 +594,7 @@
             show-icon
             class="mt-2"
             title="常见邮箱 SMTP 设置"
-            description="QQ邮箱 smtp.qq.com:465；163邮箱 smtp.163.com:465；Gmail smtp.gmail.com:587。多数邮箱需在设置中开启 SMTP 并使用授权码（非登录密码）。465 走 SSL，587 走 STARTTLS。"
+            description="QQ邮箱 smtp.qq.com:465；163邮箱 smtp.163.com:465；Gmail smtp.gmail.com:587；企业邮箱常见 smtp.exmail.qq.com:465。多数邮箱需开启 SMTP 并使用授权码（非登录密码）。加密方式默认自动协商，端口填错也能降级发出；发不出去先点「通道自检」，会逐层告诉你卡在配置 / DNS / 端口 / 授权码哪一步。"
           />
         </ElCard>
 
@@ -765,6 +776,29 @@
                 叠加大盘闸门后胜率 45.2%→49.2%，累计收益不降反升，5/5 年提升。换手过高=分歧过大、承接差。
               </div>
             </ElFormItem>
+            <div class="flex items-center justify-between mb-1 mt-3">
+              <span class="text-xs text-gray-500">排序权重（只重排展示顺序，不做过滤）</span>
+              <ElSwitch v-model="config.market_filter.rank_sort_enabled" size="small" />
+            </div>
+            <ElRow v-if="config.market_filter.rank_sort_enabled" :gutter="12" class="mt-2">
+              <ElCol :span="12">
+                <ElFormItem label="温和量区间·下沿">
+                  <ElInputNumber v-model="config.market_filter.rank_vol_lo" :min="0" :max="3" :step="0.1" style="width:100%" />
+                </ElFormItem>
+              </ElCol>
+              <ElCol :span="12">
+                <ElFormItem label="温和量区间·上沿">
+                  <ElInputNumber v-model="config.market_filter.rank_vol_hi" :min="0" :max="5" :step="0.1" style="width:100%" />
+                </ElFormItem>
+              </ElCol>
+            </ElRow>
+            <p v-if="config.market_filter.rank_sort_enabled" class="text-xs text-gray-400 mt-1">
+              量能＝当日量/昨日量，落在区间内满分、两侧衰减（2.7 倍以上归零）；位置＝距前 60 日最高，−30% 以下满分、创新高垫底。
+              43,305 笔真实信号实测：按此权重排序取前 10%，洗盘反包期望 <b>+3.96%/胜率 68.2%</b>，后 10% 仅 −0.19%；
+              而旧的按强度排序前 10% 是 <b>−2.22%</b>。量能实测是严格单调的（&lt;0.5 倍 +4.37%、0.5~0.7 +1.28%、
+              0.7~0.85 +0.86%、0.85~1.0 −0.40%、&gt;3 倍 −2.63%），放宽下沿到 0.5 前 10% 期望 +1.79%→+2.01%。
+              逐年仍不稳，所以只排序不过滤；关掉即回落到「阶段→主战法→强度」。
+            </p>
             <div class="rules-subtitle mt-4">信号数量</div>
             <ElFormItem label="每次扫描最多推送（0=不限）">
               <ElInputNumber v-model="config.market_filter.daily_signal_cap" :min="0" :max="200" :step="5" style="width:100%" />
@@ -965,6 +999,9 @@ const config = reactive<any>({
     min_price: 0,
     max_price: 0,
     turnover_max: 8,
+    rank_sort_enabled: true,
+    rank_vol_lo: 0.7,
+    rank_vol_hi: 1.0,
     daily_signal_cap: 0
   },
   market_regime: {
@@ -1047,8 +1084,8 @@ async function refreshKlineCache() {
 onUnmounted(stopCachePoll)
 const mailConfig = reactive<any>({
   id: 'email', type: 'email', name: '邮件通知', enabled: false,
-  smtp_host: '', smtp_port: 465, smtp_user: '', smtp_password: '',
-  mail_from: '', mail_to: ''
+  smtp_host: '', smtp_port: 465, smtp_security: 'auto', smtp_timeout: 15,
+  smtp_user: '', smtp_password: '', mail_from: '', mail_to: ''
 })
 
 function syncFromConfig() {
@@ -1131,6 +1168,28 @@ async function saveConfig() {
     ElMessage.error('保存失败：' + (e?.message || e))
   } finally {
     saving.value = false
+  }
+}
+
+const verifying = ref(false)
+
+async function verifyMail() {
+  verifying.value = true
+  try {
+    const res = await monitorApi.notifyVerify('email')
+    const chs = res?.channels || []
+    if (!chs.length) { ElMessage.warning('未找到邮件渠道，请先保存配置'); return }
+    const steps = chs[0].steps || []
+    const html = steps.map((r: any) =>
+      `<div style="margin:4px 0">${r.ok ? '&#9989;' : '&#10060;'} <b>${r.step}</b>${r.detail ? '：' + String(r.detail).replace(/[<>]/g, '') : ''}</div>`
+    ).join('')
+    ElMessageBox.alert(`<div style="font-size:13px;line-height:1.7;max-height:60vh;overflow:auto">${html}</div>`,
+      chs[0].success ? '邮件链路正常' : '邮件链路存在问题',
+      { dangerouslyUseHTMLString: true, confirmButtonText: '知道了' })
+  } catch (e: any) {
+    ElMessage.error('自检失败：' + (e?.message || e))
+  } finally {
+    verifying.value = false
   }
 }
 

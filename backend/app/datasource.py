@@ -189,9 +189,11 @@ def _tencent_spot_df(codes: list[str]) -> pd.DataFrame | None:
     syms = []
     for c in codes:
         c = str(c).zfill(6)
-        if c.startswith(("6", "9")):
+        # 沪市：60/68/9 个股 + 5 开头基金（50/51/56/58 等 ETF、LOF）
+        if c.startswith(("6", "9", "5")):
             syms.append("sh" + c)
-        elif c.startswith(("0", "2", "3")):
+        # 深市：0/2/3 个股 + 1 开头基金（159/16/18 ETF、LOF）
+        elif c.startswith(("0", "2", "3", "1")):
             syms.append("sz" + c)
         # 北交（4/8/92）腾讯无标准覆盖，跳过
     if not syms:
@@ -609,11 +611,17 @@ def stock_individual_info(symbol: str, ttl: int = 300) -> pd.DataFrame | None:
 
 
 def _tx_symbol(code: str) -> str:
-    """A股代码 -> 腾讯行情符号（600519 -> sh600519 / 000858 -> sz000858）。"""
+    """代码 -> 腾讯行情符号（600519 -> sh600519 / 000858 -> sz000858 / 159326 -> sz159326）。
+
+    注意基金段：沪市 5 开头（510/512/515/588 等 ETF、LOF）走 sh，
+    深市 1 开头（159 ETF、16 LOF、18 封闭）走 sz。漏掉这两段会把
+    场内 ETF 判成沪市代码，腾讯返回空值（2026-11-30 实测：588000/159326
+    都取不到行情，ETF 盘中预警因此整段静默）。
+    """
     code = str(code).strip().zfill(6)
-    if code.startswith(("60", "68", "9")):
+    if code.startswith(("60", "68", "9", "5")):
         return f"sh{code}"
-    if code.startswith(("00", "30", "20", "2")):
+    if code.startswith(("00", "30", "20", "2", "1")):
         return f"sz{code}"
     if code.startswith(("8", "4")):
         return f"bj{code}"

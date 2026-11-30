@@ -12,6 +12,7 @@
       <div id="app-content">
         <ArtPageContent />
       </div>
+      <ArtAppFooter />
     </main>
 
     <div id="app-global">

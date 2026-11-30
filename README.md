@@ -121,12 +121,15 @@ npm run dev
 
 ```
 RallySniper/
+├── VERSION                         # 版本号（页面底部展示，每次提交前 +1）
+├── scripts/bump_version.sh         # 版本号自增脚本
 ├── start.sh / start.bat            # 一键启动脚本
 ├── STRATEGY_BOUNDARY.md            # ★ 策略边界：实证结论速查（哪些正期望/哪些已证伪）
 ├── reports/                        # 历史回测/研究报告（HTML，按日期归档）
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                 # FastAPI 入口与 API 路由
+│   │   ├── version.py              # 版本号信息（VERSION + git hash + 启动时间）
 │   │   ├── config.py               # 配置模型（标的池/战法/持仓/邮件/筛选）与持久化
 │   │   ├── datasource.py           # AKShare 数据源（缓存/熔断/主备降级/日期对）
 │   │   ├── mainwave.py             # ★ 战法识别引擎（6 上涨 + 5 下跌，含涨停回调）
@@ -180,6 +183,9 @@ RallySniper/
 3. **接口限流**：标的池建议控制在 10~30 只，全市场扫描一次约 90 秒，过多并发会增大被限流概率。
 4. **前端模板**：基于 [Art Design Pro](https://github.com/Daymychen/art-design-pro)（MIT 协议）。
 5. **休市数据**：周末/节假日打开时，页面展示的是最近一个交易日的收盘数据，并会标注对应日期。
+6. **版本号**：唯一来源是根目录 `VERSION` 文件，展示在**页面底部**（形如 `v2.0.1 · e9284965`，
+   鼠标悬停可看提交、分支与服务启动时间）。**每次改动提交前先跑 `./scripts/bump_version.sh`
+   把末位 +1**；部署后页面版本号没变，说明后端进程没重启。
 
 ---
 

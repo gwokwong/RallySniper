@@ -129,6 +129,10 @@ class NotifierConfig(BaseModel):
     enabled: bool = False
     smtp_host: str = ""
     smtp_port: int = 465
+    # auto=按端口自动协商（465 SSL / 587 STARTTLS / 其他明文）并在失败时降级重试；
+    # 也可强制 ssl / starttls / plain，用于企业邮箱只支持某一种的场景。
+    smtp_security: Literal["auto", "ssl", "starttls", "plain"] = "auto"
+    smtp_timeout: int = 15
     smtp_user: str = ""
     smtp_password: str = ""
     mail_from: str = ""
@@ -439,6 +443,20 @@ class MarketFilterConfig(BaseModel):
                                                       "7-11月回测：C1入场21笔胜率19%/均-2.76%，为全样本最差象限（经典口径反向）；剔除后总收益4.52→5.10万")
     vp_combo_exclude_c4: bool = Field(default=False,
                                       description="四象限过滤同时剔除C4（换手>10%且量比<1，无量诱多）：入场45.9%偏弱但合计仍+0.13万，剔除约中性，默认不剔")
+    rank_sort_enabled: bool = Field(default=True,
+                                    description="信号排序权重（只重排展示顺序，不做任何过滤）。同批信号按「温和量 + 低位」打分："
+                                                "量能=当日量/昨日量，落在温和区间得满分；位置=距前 60 日最高，越低分越高。"
+                                                "43,305 笔真实信号的实测：按此权重排序取前 10%，洗盘反包期望 +3.96%/胜率 68.2%，"
+                                                "后 10% 仅 -0.19%；而旧的「按强度排序」前 10% 是 -2.22%（验证了强度高分=追高）。"
+                                                "关闭后回落到「阶段 → 主战法 → 强度」旧口径")
+    rank_vol_lo: float = Field(default=0.7, ge=0.0, le=3.0,
+                               description="温和量区间下沿（当日量/昨日量）。默认 0.7 对应「0.7~1.0 温和量」经验；"
+                                           "实测量能是严格单调的（越缩越好）：<0.5 +4.37%、0.5~0.7 +1.28%、"
+                                           "0.7~0.85 +0.86%、0.85~1.0 -0.40%、>3.0 -2.63%。"
+                                           "放宽到 0.5 后前 10% 期望 +1.79%→+2.01%，可按需下调")
+    rank_vol_hi: float = Field(default=1.0, ge=0.0, le=5.0,
+                               description="温和量区间上沿（当日量/昨日量）。超过后线性衰减，2.7 倍以上归零"
+                                           "（巨量=出货，次日溢价基本被吃光）")
 
 
 class EtfItem(BaseModel):

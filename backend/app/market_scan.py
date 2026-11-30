@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any
 
+import pandas as pd
+
 from . import datasource as ds, mainwave, scanstore, tdxwatch
 from .config import effective_config, load_config
 
@@ -239,6 +241,116 @@ def pass_filter(code: str, name: str, price: float | None,
     return True, ""
 
 
+# ----------------------------- 展示排序权重 -----------------------------
+# 用 43,305 笔真实信号（含卖出规则的实际成交收益）回查日线做的体检，
+# 见 backtests/bt5y_rankweight.py / bt5y/rankweight_bins.csv：
+#   1) 量能（当日量/昨日量）严格单调，越缩越好：<0.5 +4.37% / 0.5~0.7 +1.28% /
+#      0.7~0.85 +0.86% / 0.85~1.0 -0.40% / 1.3~1.6 -0.98% / >3.0 -2.63%。
+#      故温和区间取配置（默认 0.7~1.0，用户口径），两侧线性衰减。
+#   2) 位置（距前 60 日最高）在 -30% 处断层：≤-30% +2.53%/胜率 54.5%，
+#      -30~-20 -0.34%，创新高（>0）-2.69%。分档据此细化。
+#   3) 强势续攻同样适用低位优先（≤-30% +1.57% vs 创新高 -2.98%），
+#      不做中性化——之前"天生高位"的假设被数据推翻。
+# 全部**只做同批信号内部排序，不做过滤**：逐年不稳，硬过滤会连妖股一起砍。
+POS_BANDS = ((-30.0, 1.0), (-20.0, 0.82), (-10.0, 0.66),
+             (-5.0, 0.56), (0.0, 0.30), (999.0, 0.05))
+
+
+def _rank_profile(d: pd.DataFrame, strategy: str = "",
+                  vol_lo: float = 0.7, vol_hi: float = 1.0) -> dict[str, Any]:
+    """计算排序权重特征。口径与 backtests/bt5y_relay.py 完全一致：
+
+    vprev  = 当日量 / 昨日量
+    vr5    = 当日量 / 前 5 日均量（不含当日）
+    dist60h= 收盘 / 前 60 日最高（不含当日） - 1，单位 %
+    """
+    out: dict[str, Any] = {"vprev": None, "vr5": None, "dist20h": None,
+                           "dist60h": None, "vol_pt": 0.0, "pos_pt": 0.5,
+                           "rank_score": 0, "rank_tag": "—", "rank_note": ""}
+    if d is None or len(d) < 6:
+        return out
+    try:
+        vol = d["volume"].astype(float)
+        close = d["close"].astype(float)
+        high = d["high"].astype(float)
+        cur_v, prev_v = float(vol.iloc[-1]), float(vol.iloc[-2])
+        base5 = float(vol.iloc[-6:-1].mean())
+        vprev = cur_v / prev_v if prev_v > 0 else None
+        vr5 = cur_v / base5 if base5 > 0 else None
+        c = float(close.iloc[-1])
+        hh20 = float(high.iloc[-21:-1].max()) if len(d) >= 21 else None
+        hh60 = float(high.iloc[-61:-1].max()) if len(d) >= 61 else None
+        dist20h = (c / hh20 - 1.0) * 100 if hh20 and hh20 > 0 else None
+        dist60h = (c / hh60 - 1.0) * 100 if hh60 and hh60 > 0 else None
+    except (KeyError, IndexError, TypeError, ValueError):
+        return out
+    out.update({"vprev": round(vprev, 2) if vprev is not None else None,
+                "vr5": round(vr5, 2) if vr5 is not None else None,
+                "dist20h": round(dist20h, 1) if dist20h is not None else None,
+                "dist60h": round(dist60h, 1) if dist60h is not None else None})
+
+    # ① 温和量项：区间内满分，两侧线性衰减（左 0.5 跨到 0、右 1.7 跨到 0）
+    lo = max(0.0, float(vol_lo))
+    hi = max(lo + 1e-6, float(vol_hi))
+    vol_pt = 0.0
+    if vprev is not None:
+        if lo <= vprev <= hi:
+            vol_pt = 1.0
+        elif vprev < lo:
+            vol_pt = max(0.0, 1.0 - (lo - vprev) / 0.5)
+        else:
+            vol_pt = max(0.0, 1.0 - (vprev - hi) / 1.7)
+    out["vol_pt"] = round(vol_pt, 3)
+
+    # ② 位置项：距 60 日高越远越高分（-30% 断层，创新高垫底），全战法一致
+    pos_pt = 0.5
+    if dist60h is not None:
+        pos_pt = POS_BANDS[-1][1]
+        for hi_pct, sc in POS_BANDS:
+            if dist60h <= hi_pct:
+                pos_pt = sc
+                break
+    out["pos_pt"] = round(pos_pt, 3)
+    out["rank_score"] = int(round((vol_pt * 0.5 + pos_pt * 0.5) * 100))
+
+    tags: list[str] = []
+    if vprev is not None:
+        if vol_pt >= 0.999:
+            tags.append("温和量")
+        elif vprev > 1.6:
+            tags.append("巨量")
+        elif vprev < 0.5:
+            tags.append("极缩")
+    if dist60h is not None:
+        if pos_pt >= 0.99:
+            tags.append("深低位")
+        elif pos_pt >= 0.8:
+            tags.append("低位")
+        elif pos_pt <= 0.1:
+            tags.append("创新高")
+    out["rank_tag"] = "·".join(tags) or "中性"
+    bits = []
+    if vprev is not None:
+        bits.append(f"量能{vprev:.2f}倍")
+    if dist60h is not None:
+        bits.append(f"距60日高{dist60h:+.1f}%")
+    out["rank_note"] = f"{out['rank_tag']}｜" + "｜".join(bits) if bits else out["rank_tag"]
+    return out
+
+
+def _sort_signals(signals: list[dict[str, Any]], primary: str, rank_on: bool) -> None:
+    """统一排序口径：阶段（启动优先）→ 主战法 → 排序权重 → 强度。
+
+    Python sort 稳定，同分保持原顺序；rank_on=False 时等价于旧口径。
+    """
+    signals.sort(key=lambda s: (
+        s.get("stage") == "trigger",
+        bool(primary) and s.get("strategy") == primary,
+        s.get("rank_score", 0) if rank_on else 0,
+        s.get("strength", 0) or 0,
+    ), reverse=True)
+
+
 def _scan_one(code: str, name: str, rules: dict[str, Any],
               flows: dict[str, dict[str, float | str]],
               names: dict[str, str],
@@ -307,9 +419,15 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
         if vr_val > max_vr:
             hits = [(sn, rs) for sn, rs in hits if sn != "强势续攻"]
     out: list[dict[str, Any]] = []
+    rank_on = bool((mfilter or {}).get("rank_sort_enabled", True))
+    _rl = (mfilter or {}).get("rank_vol_lo")
+    _rh = (mfilter or {}).get("rank_vol_hi")
+    rank_lo = 0.7 if _rl is None else float(_rl)
+    rank_hi = 1.0 if _rh is None else float(_rh)
     for sname, res in hits:
         stage = res.get("stage", "")
         stage_label = {"trigger": "放量启动", "watch": "观察中"}.get(stage, "")
+        rk = _rank_profile(d, sname, rank_lo, rank_hi) if rank_on else {}
         out.append({
             "code": code,
             "name": metrics["name"] or display_name,
@@ -328,6 +446,13 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
             "reasons": res["reasons"],
             "signal": f"{sname}·{stage_label or '放量启动'}：" + " + ".join(res["reasons"]),
             "strength": res.get("strength", 0),
+            # 排序权重（只影响展示顺序，不参与过滤）
+            "rank_score": rk.get("rank_score", 0),
+            "rank_tag": rk.get("rank_tag", "—"),
+            "rank_note": rk.get("rank_note", ""),
+            "vprev": rk.get("vprev"),
+            "vr5": rk.get("vr5"),
+            "dist60h": rk.get("dist60h"),
         })
     return out
 
@@ -622,10 +747,11 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                 print(f"[market_scan] 基本面过滤: 剔除营收增速<{cfg.fundamental_filter.min_rev_yoy:g}% 信号 {filtered_n} 条")
 
         # 洗盘反包为主战法：同级信号中优先展示（主战法加权排在前面）
+        # 同级内再按「温和量 + 低位」排序权重打分（2026-11-30 涨停量能实证），
+        # 只影响展示/推送顺序，不做过滤；开关关闭时 rank_score 不参与排序。
         primary = "洗盘反包" if cfg.market_regime.wash_primary else ""
-        signals.sort(key=lambda x: (x["stage"] == "trigger",
-                                    x.get("strategy") == primary,
-                                    x["strength"]), reverse=True)
+        rank_on = bool(cfg.market_filter.rank_sort_enabled)
+        _sort_signals(signals, primary, rank_on)
         # 每日信号上限：点火日信号可集中爆发（回测单日最多71只），随机等权
         # 抽签控制推送数量。不用强度排序挑选——回测证明强度Top反而更差。
         cap = int(cfg.market_filter.daily_signal_cap or 0)
@@ -633,6 +759,8 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
         if cap > 0 and len(signals) > cap:
             capped_note = f"信号 {len(signals)} 只超每日上限 {cap}，已随机等权抽取推送"
             signals = random.sample(signals, cap)
+            # 抽签只决定「推哪些」，不该打乱「先看哪只」——抽完按同一口径重排
+            _sort_signals(signals, primary, rank_on)
         # 置信档位（2026-11-25 因子研究）：高置信=同板块当日涨停≥4且昨日市场高度≥7板
         # （回测 86.6% 胜率，5个月67笔）；点火日全仓档普通=1x；广度不足=试错0.5x
         try:

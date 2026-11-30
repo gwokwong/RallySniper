@@ -335,6 +335,12 @@ export const monitorApi = {
   /** 邮件测试 */
   notifyTest: (channelId?: string) =>
     request.post<any>({ url: '/api/notify/test', data: { channel_id: channelId } }),
+  /** 邮件通道分步自检（配置 → DNS → 端口 → 授权 → 实发） */
+  notifyVerify: (channelId?: string) =>
+    request.post<any>({ url: '/api/notify/verify', data: { channel_id: channelId } }),
+  /** 最近邮件发送记录（含失败原因） */
+  notifyLog: (limit = 50) =>
+    request.get<any>({ url: '/api/notify/log', params: { limit } }),
 
   /** 手动扫描并推送邮件 */
   scan: () => request.post<any>({ url: '/api/monitor/scan' }),

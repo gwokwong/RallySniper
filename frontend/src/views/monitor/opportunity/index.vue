@@ -69,6 +69,14 @@ const pendingCodes = computed(() =>
   rows.value.map((s) => s.code).filter((c) => !isWatched(c))
 )
 
+/** 排序权重配色：≥80 优先看（红）、55~79 中性（橙）、<55 靠后（灰） */
+const rankColor = (score: number | null | undefined) => {
+  const v = Number(score ?? 0)
+  if (v >= 80) return '#c62828'
+  if (v >= 55) return '#e6a23c'
+  return '#909399'
+}
+
 const changeColor = (v: number | null | undefined) =>
   v == null ? '#909399' : v >= 0 ? '#c62828' : '#2e7d32'
 const fmtChange = (v: number | null | undefined) =>
@@ -340,9 +348,14 @@ onMounted(loadData)
             </ElTag>
           </template>
         </ElTableColumn>
-        <ElTableColumn label="股票名称" min-width="130">
+        <ElTableColumn label="股票名称" min-width="160">
           <template #default="{ row }">
             <div class="font-medium">{{ row.name }}</div>
+            <ElTooltip v-if="row.rank_score" :content="row.rank_note || row.rank_tag || ''" placement="top">
+              <span class="text-xs cursor-help" :style="{ color: rankColor(row.rank_score) }">
+                权重{{ row.rank_score }} · {{ row.rank_tag }}
+              </span>
+            </ElTooltip>
           </template>
         </ElTableColumn>
         <ElTableColumn label="代码" prop="code" width="90" />

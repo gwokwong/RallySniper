@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from . import (
     analyzer, auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, tdxwatch, wzqwatch,
-    notifications, notifier as notifier_mod, scheduler, sellwatch, yesterday,
+    notifications, notifier as notifier_mod, scheduler, sellwatch, version as version_mod, yesterday,
 )
 from .config import AppConfig, load_config, save_config, update_config
 from .notifier import broadcast
@@ -68,7 +68,7 @@ async def lifespan(app: FastAPI):
     scheduler.stop()
 
 
-app = FastAPI(title="主升浪捕手 API", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="主升浪捕手 API", version=version_mod.version(), lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -91,9 +91,20 @@ def health() -> dict[str, Any]:
     return ok({
         "status": "ok",
         "time": datetime.now().isoformat(timespec="seconds"),
+        "version": version_mod.info(),
         "datasource": ds.health(),
         "monitor": monitor.status(),
     })
+
+
+@app.get("/api/version")
+def app_version() -> dict[str, Any]:
+    """版本号（页面底部展示用）：VERSION 文件 + git 短 hash + 进程启动时间。
+
+    单独开一个不依赖行情源的轻量接口——页面底部每次加载都要渲染它，
+    不能因为数据源被限流就整页报错。
+    """
+    return ok(version_mod.info())
 
 
 @app.get("/api/market/status")
@@ -613,7 +624,36 @@ def notify_test(req: NotifyTestRequest) -> dict[str, Any]:
     if not channels:
         return ok({"results": []}, "没有启用的邮件渠道，请先在配置页填写并启用")
     results = broadcast(channels, "【主升浪捕手】邮件测试", req.message, [])
-    return ok({"results": results})
+    failed = [r for r in results if not r["success"]]
+    msg = "邮件已发送" if results and not failed else (
+        f"{len(failed)}/{len(results)} 个渠道发送失败，详见下方提示" if results else "无可用渠道")
+    return ok({"results": results, "log": notifier_mod.log_items(10)}, msg)
+
+
+class NotifyVerifyRequest(BaseModel):
+    channel_id: str | None = None
+
+
+@app.post("/api/notify/verify")
+def notify_verify(req: NotifyVerifyRequest) -> dict[str, Any]:
+    """分步自检：配置 → DNS → TCP/握手 → 登录 → 实发。用于定位"发不出去"卡在哪一层。"""
+    cfg = load_config()
+    channels = [c for c in cfg.notification if (not req.channel_id or c.id == req.channel_id)]
+    if not channels:
+        return ok({"channels": []}, "未找到邮件渠道")
+    out = []
+    for ch in channels:
+        r = notifier_mod.verify_channel(ch)
+        out.append({"channel_id": ch.id, "channel_name": ch.name, **r})
+    all_ok = all(x["success"] for x in out)
+    return ok({"channels": out}, "邮件链路正常" if all_ok else "邮件链路存在问题，请按步骤查看")
+
+
+@app.get("/api/notify/log")
+def notify_log(limit: int = 50) -> dict[str, Any]:
+    """最近的邮件发送记录（含失败原因），失败排查用。"""
+    return ok({"items": notifier_mod.log_items(limit),
+               "last_failure": notifier_mod.last_failure()})
 
 
 @app.post("/api/monitor/scan")

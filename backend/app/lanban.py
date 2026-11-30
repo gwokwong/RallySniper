@@ -113,6 +113,110 @@ def hist_turnover(df: pd.DataFrame) -> pd.Series:
     return pd.Series([np.nan] * len(df))
 
 
+def seal_note(c: dict[str, Any]) -> tuple[str, str]:
+    """封板确定性评级 + 明日竞价条件（口径=5 年打板回测，2026-11-30）。
+
+    回测（二进三触板样本 5214 次）：
+      换手<5% → 炸板率 28.7%、打板 +0.61%；换手 12~18% → 炸板率 39.1%、打板 -2.08%
+      缩量(vprev<0.8) 且次日高开≥5% → 炸板率 25.5%、打板 +0.93%、胜率 60.9%
+      缩量 但次日高开 2~7% → 炸板率 51.2%、打板 -3.77%（最差组合）
+    所以盘后只能给"确定性档"，真正的开关在次日竞价高开幅度。
+    """
+    to = c.get("turnover_pct")
+    vr = c.get("vol_ratio_1d")
+    if to is None:
+        grade = "未知"
+    elif to < 5:
+        grade = "高"
+    elif to <= 12:
+        grade = "中"
+    elif to <= 18:
+        grade = "偏低"
+    else:
+        grade = "低"
+    cond = "明日竞价必须高开≥5%（缩量锁仓板）；高开2~7%属鸡肋区（打板期望 -3.0~-3.8%），不碰；低开直接剔除"
+    if grade == "低":
+        cond = "换手过高（分歧大）：即使高开也不打；只在炸板回封且封单转强时小仓位试"
+    return grade, cond
+
+
+def first_board_watch(limit: int = 12) -> list[dict[str, Any]]:
+    """一进二·超跌首板观察（只观察、不发买入提醒）。
+
+    回测依据（一进二 55,350 个首板，2026-11-30）：
+      全样本次日开盘买 -0.51%，唯一正期望分档是「低位」：
+        距 20 日高 < -10% → 持 5 日 +1.40%、胜率 50.0%
+        前 5 日涨幅 < -10% → 持 5 日 +7.34%、胜率 64.3%（N=1112）
+      创新高（距20日高≥0）→ 持 5 日 -2.01%、胜率 34.8%
+      缩量且不高开（vprev<0.8、次日 gap<5）→ 炸板率 50.1%，是最大陷阱
+    因此名单只收「低位 + 未大涨 + 温和放量」的首板，用于次日观察主线，不作买入依据。
+    """
+    from . import replay as rp
+    dates = rp.trading_dates()
+    if not dates:
+        return []
+    d0 = dates[-1]
+    bars = rp._load_bars()
+    try:
+        names = ds.stock_code_names()
+    except Exception:  # noqa: BLE001
+        names = {}
+    try:
+        imap = ds.industry_map_full()
+    except Exception:  # noqa: BLE001
+        imap = {}
+    out: list[dict[str, Any]] = []
+    for code, df in bars.items():
+        if code.startswith(("4", "8", "92")) or len(df) < 70:
+            continue
+        nm = str(names.get(code, ""))
+        if "ST" in nm.upper() or "退" in nm:
+            continue
+        dt = [str(x)[:10] for x in df["date"]]
+        if not dt or dt[-1] != d0:
+            continue
+        th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
+        c = df["close"].astype(float).to_numpy()
+        h = df["high"].astype(float).to_numpy()
+        p = df["pct_change"].astype(float).to_numpy()
+        v = df["volume"].astype(float).to_numpy()
+        i = len(c) - 1
+        if not (p[i] >= th and c[i] >= h[i] * 0.995):
+            continue
+        streak = 0
+        j = i
+        while j >= 0 and p[j] >= th and c[j] >= h[j] * 0.995:
+            streak += 1
+            j -= 1
+        if streak != 1:
+            continue  # 只收首板
+        hh20 = float(h[i - 19:i + 1].max()) if i >= 19 else np.nan
+        dist20h = (c[i] / hh20 - 1) * 100 if np.isfinite(hh20) and hh20 > 0 else np.nan
+        pre5 = (c[i] / c[i - 5] - 1) * 100 if i >= 5 and c[i - 5] > 0 else np.nan
+        vr5 = None
+        if i >= 6:
+            base = float(v[i - 5:i].mean())
+            vr5 = round(float(v[i]) / base, 2) if base > 0 else None
+        score = 0.0
+        if np.isfinite(dist20h):
+            score += 3 if dist20h < -10 else (2 if dist20h < -5 else (1 if dist20h < -2 else 0))
+        if np.isfinite(pre5):
+            score += 2 if pre5 < -10 else (1 if pre5 < -5 else 0)
+        if vr5 is not None:
+            score += 2 if 1.5 <= vr5 <= 3 else (-1 if vr5 > 5 else 0)
+        if score < 3:
+            continue
+        out.append({
+            "code": code, "name": nm or code, "industry": imap.get(code, "--"),
+            "close": round(float(c[i]), 2), "pct": round(float(p[i]), 2),
+            "dist20h": round(float(dist20h), 2) if np.isfinite(dist20h) else None,
+            "pre5": round(float(pre5), 2) if np.isfinite(pre5) else None,
+            "vr5": vr5, "score": round(score, 1), "date": d0,
+        })
+    out.sort(key=lambda x: (-x["score"], x.get("dist20h") or 0))
+    return out[:limit]
+
+
 def candidates() -> dict[str, Any]:
     """今日烂板接力候选（按最近已完成交易日缓存）。"""
     global _cand_cache
