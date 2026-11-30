@@ -118,7 +118,9 @@ QUOTES = {
 }
 
 p = [patch(tdxwatch, "latest_signals", lambda *a, **k: dict(TDX)),
-     patch(ds, "spot_quote_map", lambda codes: {c: QUOTES[c] for c in codes if c in QUOTES})]
+     patch(ds, "spot_quote_map", lambda codes: {c: QUOTES[c] for c in codes if c in QUOTES}),
+     patch(tp, "hot_board_codes", lambda *a, **k: set()),
+     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {})]
 try:
     strat = tp.strategy_candidates()
 finally:
@@ -147,7 +149,9 @@ SPOT = pd.DataFrame({
     "量比": [1.8, 2.2, 1.3, 2.5],
     "最高": [12.3, 8.7, 45.9, 33.0],
 })
-p = [patch(ds, "stock_spot", lambda *a, **k: SPOT)]
+p = [patch(ds, "stock_spot", lambda *a, **k: SPOT),
+     patch(tp, "hot_board_codes", lambda *a, **k: set()),
+     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {})]
 try:
     tech = tp.technical_candidates(exclude=set())
 finally:
@@ -156,7 +160,9 @@ tech_codes = [x["code"] for x in tech]
 check("3-5% 档入选", {"600101", "600102", "600103"} <= set(tech_codes), str(tech_codes))
 check("7% 不进补位池", "301002" not in tech_codes, str(tech_codes))
 check("代码归一（去交易所前缀）", all(len(c) == 6 and c.isdigit() for c in tech_codes))
-p = [patch(ds, "stock_spot", lambda *a, **k: SPOT)]
+p = [patch(ds, "stock_spot", lambda *a, **k: SPOT),
+     patch(tp, "hot_board_codes", lambda *a, **k: set()),
+     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {})]
 try:
     tech2 = tp.technical_candidates(exclude={"600101"})
 finally:

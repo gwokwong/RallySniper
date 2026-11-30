@@ -107,7 +107,9 @@ def etf_patches():
 # ----------------------------- A. 合并逻辑 -----------------------------
 print("\n[A] 合并逻辑")
 
-p = etf_patches() + [patch(ds, "market_status", lambda *a, **k: {"status": "trading"}),
+p = etf_patches() + [patch(tp, "hot_board_codes", lambda *a, **k: set()),
+                     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {}),
+                     patch(ds, "market_status", lambda *a, **k: {"status": "trading"}),
                      patch(tdxwatch, "latest_signals", lambda *a, **k: {"signals": {}}),
                      patch(ds, "stock_spot", lambda *a, **k: pd.DataFrame())]
 try:
@@ -121,7 +123,9 @@ check("资金分口径同时给出（可买/复核）",
       "510004" in [x["code"] for x in r["etf"]["buy"]]
       and "510003" in [x["code"] for x in r["etf"]["review"]])
 
-p = etf_patches() + [patch(ds, "market_status", lambda *a, **k: {"status": "after_hours"}),
+p = etf_patches() + [patch(tp, "hot_board_codes", lambda *a, **k: set()),
+                     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {}),
+                     patch(ds, "market_status", lambda *a, **k: {"status": "after_hours"}),
                      patch(tdxwatch, "latest_signals", lambda *a, **k: {"signals": {}}),
                      patch(ds, "stock_spot", lambda *a, **k: pd.DataFrame())]
 try:
@@ -146,7 +150,9 @@ check("无个股但 ETF 有建议 → compose 不为 None", r is not None and r[
 check("无个股时 tech_note 为空", r["tech_note"] == "")
 
 # 无个股且 ETF 无建议 → None
-p = [patch(etfwatch, "status", lambda *a, **k: {"pool": []}),
+p = [patch(tp, "hot_board_codes", lambda *a, **k: set()),
+     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {}),
+     patch(etfwatch, "status", lambda *a, **k: {"pool": []}),
      patch(etfwatch, "etf_preconfirm", lambda *a, **k: {"success": True, "buy": [], "sell": [], "near": []}),
      patch(tdxwatch, "latest_signals", lambda *a, **k: {"signals": {}}),
      patch(ds, "stock_spot", lambda *a, **k: pd.DataFrame()),
@@ -168,7 +174,9 @@ TP_STATE = TMP / "state"
 tp.STATE_DIR = TP_STATE
 TP_STATE.mkdir(parents=True, exist_ok=True)
 
-p = etf_patches() + [patch(ds, "market_status", lambda *a, **k: {"status": "trading"}),
+p = etf_patches() + [patch(tp, "hot_board_codes", lambda *a, **k: set()),
+                     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {}),
+                     patch(ds, "market_status", lambda *a, **k: {"status": "trading"}),
                      patch(tdxwatch, "latest_signals", lambda *a, **k: {"signals": {}}),
                      patch(ds, "stock_spot", lambda *a, **k: pd.DataFrame()),
                      patch(tp, "load_config", lambda: fake_cfg),

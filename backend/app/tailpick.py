@@ -10,15 +10,27 @@
 推荐结构：
 1. 策略池：昨日 tdx 全市场信号（鬼手买进A/鬼手抄底/鬼手买进B）∪
    池内主升浪信号，当日实时行情过滤（未封板、涨幅<9.5%、成交额≥2亿、
-   非ST非北交所），按信号强度+量能排序，最多 4 只；
+   非ST非北交所、非弱杂毛：板别缩放涨幅<2% 且成交额<5亿剔除——
+   回测该画像 T+1 胜率全场最差 31%），按「信号强度 + 龙头加分」排序，
+   最多 4 只；
 2. 技术补位：不足 4 只时从全市场快照按「3-5%+≤50元+量比」补，
-   明确标注「技术补位·裸档负期望」；
+   明确标注「技术补位·裸档负期望」，同样剔除弱杂毛；
 3. ETF 建议（并入同一封邮件，不再单独发 14:45 预确认邮件）：
    - 资金分口径：可买入（中轨上、资金分≥60、未追高）/ 抄底（下轨区、
      资金分≥55）/ 持仓复核（跌破中轨）；
    - 预确认口径（交易时段并入）：现价≥上轨→收盘守住今晚确认买入、
      持仓现价<中轨→收盘不收回今晚确认卖出、±0.5% 临界观察。
    两口径按代码去重合并，重复的只保留一条并合并备注。
+
+龙头加分依据（backtests/bt_tailpick_leader.py，5 年 42852 样本，T+1 开盘）：
+- 「连板龙头」尾盘买入全场最差：昨日首板分歧 -0.21%/胜率28.3%、
+  昨日连板≥2 分歧 -0.65%/25.7%、5日内≥2板 -0.33%/24.8%
+  （对照 -0.09%/33.7%）→ 昨日封板一律降权（连板分歧重罚）；
+- 「人气龙头」特征有正贡献：无涨停基因 & 成交额≥10亿 胜率 37.3%、
+  ≥5亿 36.3%、当日强势 5-9.5% 段 36.9%（对照 33.7%）→
+  成交额档加分、当日强势加分；
+- 弱杂毛（<5亿 & <2%）胜率 31% 全场最差 → 硬滤；
+- 当日热门板块成分加分（题材龙头属性；板块映射无法历史回测，只作轻加分）。
 
 数据源全部复用现有模块：tdxwatch.latest_signals（15:14 已算好全市场）、
 ds.spot_quote_map（腾讯批量按码，含量比/换手）、ds.stock_spot（全市场快照，
@@ -31,6 +43,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+import pandas as pd
 
 from . import datasource as ds
 from . import notifications, notifier
@@ -58,6 +72,107 @@ def _f(v: Any) -> float | None:
         return None
 
 
+def _scaled_pct(code: str, pct: float) -> float:
+    """板别缩放涨幅：20cm 板折半到主板口径（与回测 scale 口径一致）。"""
+    return pct / 2.0 if code.startswith(("300", "301", "688", "689")) else pct
+
+
+def _is_weak_mao(code: str, pct: float, amount_yi: float) -> bool:
+    """弱杂毛：板别缩放涨幅<2% 且成交额<5亿（回测 T+1 胜率 31%，全场最差段）。
+
+    用户明确不要杂毛——该画像直接硬滤（两个池都生效）。
+    """
+    return _scaled_pct(code, pct) < 2.0 and amount_yi < 5.0
+
+
+def hot_board_codes(top: int = 3, ttl: int = 900) -> set[str]:
+    """当日最强行业/概念板块成分集合（题材龙头属性加分项）。
+
+    任一数据源失败只损失加分项，返回已取得子集/空集，绝不阻塞选股主链。
+    板块映射无法历史回测（5y K线无行业），故只作轻加分（+6）。
+    """
+    def fetch() -> list[str] | None:
+        codes: set[str] = set()
+        for boards_fn, cons_name in (
+                (ds.industry_boards, "stock_board_industry_cons_em"),
+                (ds.concept_boards, "stock_board_concept_cons_em")):
+            try:
+                df = boards_fn()
+                if df is None or df.empty:
+                    continue
+                bcol = ("板块" if "板块" in df.columns
+                        else ("板块名称" if "板块名称" in df.columns else None))
+                if bcol is None or "涨跌幅" not in df.columns:
+                    continue
+                d2 = df.copy()
+                d2["_pct"] = pd.to_numeric(d2["涨跌幅"], errors="coerce")
+                d2 = d2.dropna(subset=["_pct"]).sort_values("_pct", ascending=False)
+                found = ds.find_function(cons_name)
+                if not found:
+                    continue
+                for bn in d2[bcol].head(top):
+                    cdf = ds._safe_call(found[0], symbol=str(bn))
+                    if cdf is None or cdf.empty:
+                        continue
+                    ccol = ("代码" if "代码" in cdf.columns
+                            else ("code" if "code" in cdf.columns else None))
+                    if ccol is None:
+                        continue
+                    codes |= {str(v).strip().zfill(6)[-6:] for v in cdf[ccol].head(200)}
+            except Exception as exc:  # noqa: BLE001
+                print(f"[tailpick] 热门板块成分失败: {str(exc)[:80]}")
+        return sorted(codes) or None
+
+    try:
+        return set(ds.cache.get_or_fetch("tailpick_hot_boards", ttl, fetch) or [])
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def yesterday_zt_streaks(ttl: int = 3600) -> dict[str, int]:
+    """昨日涨停池 {code: 连板数}（分歧日降权用）。失败返回空 dict 不阻塞。"""
+    def fetch() -> dict[str, int] | None:
+        try:
+            detail = ds.limit_up_pool_detail(ds.previous_trading_date(), ttl=3600)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tailpick] 昨日涨停池失败: {str(exc)[:80]}")
+            return None
+        return {d["code"]: int(d.get("streak") or 1) for d in (detail or [])} or None
+
+    try:
+        return ds.cache.get_or_fetch("tailpick_yzt", ttl, fetch) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def leader_bonus(code: str, pct: float, amount_yi: float,
+                 hot: set[str] | None, yzt: dict[str, int] | None) -> float:
+    """龙头加分（权重依据 bt_tailpick_leader.py 回测，见模块 docstring）。
+
+    人气龙头（大成交额/当日强势/热门题材）加分；昨日封板分歧降权
+    （连板分歧重罚）。加分只影响排序，不改选股纪律。
+    """
+    s = 0.0
+    if amount_yi >= 10:
+        s += 6.0
+    elif amount_yi >= 5:
+        s += 3.0
+    else:
+        s -= 6.0
+    sp = _scaled_pct(code, pct)
+    if sp >= 5:
+        s += 3.0
+    elif sp < 2:
+        s -= 4.0
+    if hot and code in hot:
+        s += 6.0
+    if yzt:
+        lb = yzt.get(code)
+        if lb is not None:
+            s -= 12.0 if lb >= 2 else 5.0
+    return s
+
+
 def _sealed(q: dict[str, Any], code: str) -> bool:
     """封板近似：涨幅达阈值且现价贴当日最高。"""
     pct, price, high = _f(q.get("change_pct")), _f(q.get("price")), _f(q.get("high"))
@@ -72,8 +187,9 @@ def _ok_name(name: str) -> bool:
     return "ST" not in n and "退" not in n
 
 
-def strategy_candidates() -> list[dict[str, Any]]:
-    """策略池：昨日 tdx 全市场信号 + 当日实时约束过滤。"""
+def strategy_candidates(hot: set[str] | None = None,
+                        yzt: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """策略池：昨日 tdx 全市场信号 + 当日实时约束过滤（含弱杂毛硬滤 + 龙头排序）。"""
     from . import tdxwatch
     try:
         sig_all = tdxwatch.latest_signals()
@@ -99,6 +215,10 @@ def strategy_candidates() -> list[dict[str, Any]]:
     if not cand:
         return []
 
+    if hot is None:
+        hot = hot_board_codes()
+    if yzt is None:
+        yzt = yesterday_zt_streaks()
     quotes = ds.spot_quote_map(list(cand)) or {}
     out: list[dict[str, Any]] = []
     for code, sig in cand.items():
@@ -114,15 +234,22 @@ def strategy_candidates() -> list[dict[str, Any]]:
             continue
         if amt < MIN_AMOUNT:
             continue
+        amount_yi = round(amt / 1e8, 2)
+        if _is_weak_mao(code, pct, amount_yi):      # 弱杂毛硬滤（用户不要杂毛）
+            continue
         out.append({
             "code": code, "name": name, "price": price, "pct": round(pct, 2),
-            "amount_yi": round(amt / 1e8, 2),
+            "amount_yi": amount_yi,
             "vr": _f(q.get("volume_ratio")), "turnover": _f(q.get("turnover")),
             "signal": sig["label"], "days_ago": sig["days_ago"], "sig_score": sig["score"],
             "pool": "strategy", "price_pen": max(0.0, price / PRICE_SOFT_MAX - 1),
+            "hot_board": bool(hot) and code in hot,
+            "yzt_streak": (yzt or {}).get(code),
         })
-    # 信号分为主、量比/换手为辅、价格>50 降权
-    out.sort(key=lambda x: (x["sig_score"]
+    for x in out:
+        x["leader"] = leader_bonus(x["code"], x["pct"], x["amount_yi"], hot, yzt)
+    # 信号分为主、龙头加分/量比/换手为辅、价格>50 降权
+    out.sort(key=lambda x: (x["sig_score"] + x["leader"]
                             + min(x["vr"] or 1.0, 3.0) * 4
                             + (x["turnover"] or 0) * 0.5
                             - x["price_pen"] * 12),
@@ -130,7 +257,9 @@ def strategy_candidates() -> list[dict[str, Any]]:
     return out
 
 
-def technical_candidates(exclude: set[str], limit: int = 24) -> list[dict[str, Any]]:
+def technical_candidates(exclude: set[str], limit: int = 24,
+                         hot: set[str] | None = None,
+                         yzt: dict[str, int] | None = None) -> list[dict[str, Any]]:
     """技术补位池：裸 3-5% 档（回测最优非涨停档），必须标注负期望。"""
     try:
         df = ds.stock_spot()
@@ -180,19 +309,27 @@ def technical_candidates(exclude: set[str], limit: int = 24) -> list[dict[str, A
             continue
         if amt < MIN_AMOUNT:
             continue
+        amount_yi = round(amt / 1e8, 2)
+        if _is_weak_mao(code, pct, amount_yi):      # 弱杂毛硬滤（技术补位本就是负期望，杂毛加倍不推）
+            continue
         high = _f(row.get(col["high"])) if col["high"] else None
         if high and price >= high - 1e-6 and pct >= 9.7:
             continue  # 封板
         out.append({
             "code": code, "name": name, "price": price, "pct": round(pct, 2),
-            "amount_yi": round(amt / 1e8, 2),
+            "amount_yi": amount_yi,
             "vr": _f(row.get(col["vr"])) if col["vr"] else None,
             "turnover": _f(row.get(col["turnover"])) if col["turnover"] else None,
             "signal": "技术补位", "days_ago": 0, "sig_score": 0,
             "pool": "technical",
             "price_pen": max(0.0, price / PRICE_SOFT_MAX - 1),
+            "hot_board": bool(hot) and code in hot,
+            "yzt_streak": (yzt or {}).get(code),
         })
-    out.sort(key=lambda x: ((min(x["vr"] or 1.0, 3.0)) * 4 + (x["turnover"] or 0) * 0.5
+    for x in out:
+        x["leader"] = leader_bonus(x["code"], x["pct"], x["amount_yi"], hot, yzt)
+    out.sort(key=lambda x: (x["leader"] + (min(x["vr"] or 1.0, 3.0)) * 4
+                            + (x["turnover"] or 0) * 0.5
                             - x["price_pen"] * 12), reverse=True)
     return out[:limit]
 
@@ -295,11 +432,12 @@ def compose(label: str) -> dict[str, Any] | None:
     """合成推荐结果（不推送）。返回 None 表示无可发内容。"""
     today = ds.effective_trading_date()["date"]
     today = today if "-" in today else f"{today[:4]}-{today[4:6]}-{today[6:8]}"
-    strat = strategy_candidates()
+    hot, yzt = hot_board_codes(), yesterday_zt_streaks()
+    strat = strategy_candidates(hot=hot, yzt=yzt)
     picked = strat[:TAILPICK_N]
     tech_note = ""
     if len(picked) < TAILPICK_N:
-        tech = technical_candidates(exclude={x["code"] for x in picked})
+        tech = technical_candidates(exclude={x["code"] for x in picked}, hot=hot, yzt=yzt)
         need = TAILPICK_N - len(picked)
         picked += tech[:need]
         if tech[:need]:
@@ -375,12 +513,18 @@ def push(label: str = "尾盘") -> dict[str, Any]:
         body += f"\n【个股优选（最多 {TAILPICK_N} 只）】{r['tech_note']}"
         for s in stocks:
             pool_tag = "" if s["pool"] == "strategy" else "·技术补位"
+            lead = ""
+            if s.get("hot_board"):
+                lead += "·热门题材"
+            ys = s.get("yzt_streak")
+            if ys:
+                lead += f"·昨日{'%d连板' % ys if ys >= 2 else '涨停'}分歧"
             body += (f"\n- {s['name']}({s['code']}) 现价 {s['price']}（{s['pct']:+.2f}%）"
                      f"｜信号 {s['signal']}"
                      + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
                      + f"｜成交额 {s['amount_yi']}亿"
                      + (f"｜量比 {s['vr']:.1f}" if s.get("vr") else "")
-                     + pool_tag)
+                     + lead + pool_tag)
         body += "\n\n回测警示：裸涨幅档尾盘买入为负期望，以上以策略命中为主；信号收盘确认、次日执行。"
 
     if buy_lines:
