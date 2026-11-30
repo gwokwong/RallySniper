@@ -519,6 +519,11 @@ class EtfConfig(BaseModel):
                                 description="冲高兑现区提醒：持仓ETF较昨收上涨≥spike_pct即推送（兑现区口径：急拉后回落概率大，"
                                             "2026-11-30 半导体ETF单日+10%场景即此）")
     spike_pct: float = Field(default=6.0, ge=2.0, le=15.0, description="冲高兑现提醒涨幅门槛(%)")
+    vwap_enabled: bool = Field(default=True,
+                               description="分时均线（VWAP）防线：持仓ETF盘中跌破当日量加权均价≥缓冲即推送「失守」"
+                                           "（日内转弱），此前失守后收复则推送「收复」（分歧强承接=日内转强标记）。"
+                                           "即教学『守住分时均线』的量化版")
+    vwap_buffer_pct: float = Field(default=0.2, ge=0.0, le=2.0, description="VWAP 判定缓冲(%)：跌破/收复均需越过此缓冲防毛刺")
     fund_enabled: bool = Field(default=True,
                                description="ETF 资金监控（60 秒级）：东财主力净流入 + 腾讯主动买卖/折溢价，"
                                            "出「资金流入→可买」「拉高派发/折价出货→减」提醒。"

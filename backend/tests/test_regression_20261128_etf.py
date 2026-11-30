@@ -222,6 +222,39 @@ try:
             ew._held_codes = ORIG_HELD
             ew._intraday_alerted.clear()
 
+        # ----------------------------- 6d. 分时均线（VWAP）防线 -----------------------------
+        print("[6d] VWAP 分时均线攻防")
+        ORIG_VWAP = ew.ds.etf_minute_vwap
+        base_vwap = 1.05  # 合成K线序列的均价附近
+        ew.ds.etf_minute_vwap = lambda code, ttl=60: {"vwap": base_vwap, "bars": 48, "date": "2026-03-21"}
+        ew.ds.effective_trading_date = lambda *a, **k: {"date": "20260323"}
+        ew._vwap_side.clear()
+        try:
+            # 现价高于VWAP → 记 side=above（首次不告警）
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": base_vwap * 1.01,
+                                              "pct": None, "volume": None, "turnover": None}
+                                             for c, n in ew._pool_codes()]
+            r1 = ew.intraday_check()
+            check("首次观察不告警", not [a for a in r1["alerts"] if "分时均线" in a["kind"]])
+            # 跌破 VWAP×0.998 → 失守告警
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": base_vwap * 0.99,
+                                              "pct": None, "volume": None, "turnover": None}
+                                             for c, n in ew._pool_codes()]
+            ew._intraday_alerted.discard(f"{ew._pool_codes()[0][0]}:vwap_below")
+            r2 = ew.intraday_check()
+            lost = [a for a in r2["alerts"] if "分时均线失守" in a["kind"]]
+            check("跌破分时均线 → 失守告警", len(lost) >= 1, f"alerts={len(r2['alerts'])}")
+            # 收复 → 收复告警
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": base_vwap * 1.01,
+                                              "pct": None, "volume": None, "turnover": None}
+                                             for c, n in ew._pool_codes()]
+            r3 = ew.intraday_check()
+            rec = [a for a in r3["alerts"] if "分时均线收复" in a["kind"]]
+            check("收复分时均线 → 收复告警", len(rec) >= 1, f"alerts={len(r3['alerts'])}")
+        finally:
+            ew.ds.etf_minute_vwap = ORIG_VWAP
+            ew._vwap_side.clear()
+
         # ----------------------------- 7. 配置默认值 -----------------------------
         print("[7] 配置默认值")
         ec = AppConfig().etf
@@ -234,6 +267,8 @@ try:
         check("intraday_enabled 默认 True / 间隔1分钟(实时化)", ec.intraday_enabled is True
               and ec.intraday_interval_minutes == 1)
         check("freeze 阈值默认 -1.5/-4", ec.freeze_z == -1.5 and ec.freeze_r5 == -4.0)
+        check("vwap_enabled 默认 True / 缓冲0.2%", ec.vwap_enabled is True and ec.vwap_buffer_pct == 0.2)
+        check("trail/spike/rapid 默认开", ec.trail_enabled and ec.spike_enabled and ec.rapid_enabled)
         migrated = C._migrate({})
         check("旧配置迁移自动补齐 etf 字段", AppConfig.model_validate(migrated).etf.enabled is True)
 

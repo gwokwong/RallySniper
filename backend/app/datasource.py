@@ -1981,3 +1981,44 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
         except Exception:  # noqa: BLE001
             pass
     return out
+
+
+def vwap_from_bars(minute_df: pd.DataFrame, today: str) -> dict[str, Any] | None:
+    """当日分钟bar → VWAP（量加权收盘均价）。纯计算，可离线单测。"""
+    if minute_df is None or minute_df.empty or "时间" not in minute_df.columns:
+        return None
+    d = minute_df[minute_df["时间"].astype(str).str[:10] == today]
+    if d.empty or "收盘" not in d.columns or "成交量" not in d.columns:
+        return None
+    px = d["收盘"].astype(float)
+    v = d["成交量"].astype(float)
+    tot_v = float(v.sum())
+    if tot_v <= 0:
+        return None
+    return {"vwap": round(float((px * v).sum() / tot_v), 4),
+            "bars": int(len(d)), "date": today}
+
+
+def etf_minute_vwap(code: str, ttl: int = 60) -> dict[str, Any] | None:
+    """ETF 当日分时均线（VWAP，成交量加权均价，分时图黄线口径）。
+
+    数据=东财5分钟K（fund_etf_hist_min_em），过滤出今日bar后按量加权。
+    TTL 60 秒：盘中 1 分钟轮询节奏下每 ETF 每分钟至多 1 次请求；
+    非交易时段/无当日bar返回 None（调用方静默跳过）。
+    """
+    code = str(code).zfill(6)
+    key = f"etf_vwap_{code}"
+
+    def fetch() -> dict[str, Any] | None:
+        try:
+            ak = get_ak()
+            today = datetime.now().strftime("%Y-%m-%d")
+            df = _safe_call(ak.fund_etf_hist_min_em, code, period="5")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[datasource] etf_minute_vwap {code} 失败: {str(exc)[:60]}")
+            return None
+        if df is None or df.empty:
+            return None
+        return vwap_from_bars(df, today)
+
+    return cache.get_or_fetch(key, ttl, fetch)

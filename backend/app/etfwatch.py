@@ -1112,6 +1112,7 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
 _intraday_alerted: set[str] = set()
 _intraday_date: str | None = None
 _intraday_peak: dict[str, float] = {}   # code -> 当日盘中最高价（保护类预警的峰值锚点）
+_vwap_side: dict[str, str] = {}          # code -> above/at/below（分时均线攻防状态）
 
 
 def _warn_if_no_quote(pool: list[tuple[str, str]], spot: dict[str, dict[str, Any]],
@@ -1218,6 +1219,26 @@ def intraday_check() -> dict[str, Any]:
                                "kind": "⚡盘中急跌预警", "price": live, "line": round(yclose, 3),
                                "note": f"较昨收{live_pct:+.1f}%（门槛-{ec.rapid_drop_pct:g}%）——持仓者当日可卖，"
                                        f"跌破中轨{mid:.3f}则升级为卖出预警"})
+        # 分时均线（VWAP）防线：失守=日内转弱 / 收复=分歧强承接（日内转强标记）
+        if ec.vwap_enabled and in_pos:
+            vi = ds.etf_minute_vwap(code)
+            if vi and vi.get("vwap"):
+                vw = float(vi["vwap"])
+                buf = ec.vwap_buffer_pct / 100.0
+                side = "below" if live < vw * (1 - buf) else ("above" if live > vw * (1 + buf) else "at")
+                prev_side = _vwap_side.get(code)
+                if prev_side and prev_side != side and side in ("above", "below"):
+                    if side == "below":
+                        alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
+                                       "kind": "📉分时均线失守", "price": live, "line": round(vw, 3),
+                                       "note": f"跌破当日VWAP{vw:.3f}（缓冲{ec.vwap_buffer_pct:g}%）——日内转弱，"
+                                               f"关注中轨卖出线{mid:.3f}"})
+                    else:
+                        alerts.append({"code": code, "name": name or q.get("name", code), "direction": "up",
+                                       "kind": "📈分时均线收复", "price": live, "line": round(vw, 3),
+                                       "note": "收复当日VWAP——分歧后收回=日内转强（承接教学口径）"})
+                if side != "at" or prev_side is None:
+                    _vwap_side[code] = side
         # ===== L1 两级提醒第二级（次日盘中）=====
         rec_lp = state.get(code) or {}
         lp = rec_lp.get("launch_pending") or {}
