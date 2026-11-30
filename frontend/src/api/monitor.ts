@@ -241,6 +241,48 @@ export interface EtfSearchItem {
   turnover?: number | null
 }
 
+/** ETF 资金画像（盘中 60 秒级）：主力净流入/主动买占比/折溢价合成 0~100 资金分 */
+export interface EtfFundItem {
+  code: string
+  name: string
+  price: number
+  pct: number
+  vr?: number | null
+  /** 主力净流入(亿)：东财大单口径不可用时为腾讯"主动买−主动卖"代理 */
+  net_in_yi?: number | null
+  /** 主力净占比(%) */
+  net_ratio?: number | null
+  /** 主动买占比 = 外盘/(外盘+内盘) */
+  abr?: number | null
+  /** 折溢价率(%) = 场内价/IOPV − 1 */
+  premium?: number | null
+  /** 现价距当日成交均价(%) */
+  gap_to_avg?: number | null
+  amount_yi?: number
+  score: number
+  grade: string
+  grade_label: string
+  tags: string[]
+  action: 'buy_watch' | 'sell_watch' | 'hold'
+  source?: string
+  in_position?: boolean
+}
+
+/** ETF 竞价资金（9:26 快照，收盘后可回看） */
+export interface EtfAuctionItem {
+  code: string
+  name: string
+  price: number
+  gap: number
+  auc_vol_wan: number
+  share_ratio: number | null
+  premium?: number | null
+  layer: string
+  note: string
+  advice: 'buy' | 'sell' | 'watch' | 'hold' | 'avoid'
+  in_position: boolean
+}
+
 /** 情绪周期面板 */
 export interface SentimentPanel {
   date: string
@@ -421,5 +463,16 @@ export const monitorApi = {
   etfPoolRemove: (code: string) => request.del<any>({ url: `/api/etf/pool/${code}` }),
   etfHoldingsToggle: (code: string) => request.post<any>({ url: `/api/etf/holdings/${code}` }),
   etfScan: () => request.post<any>({ url: '/api/etf/scan' }),
-  etfRefresh: () => request.post<any>({ url: '/api/etf/refresh' })
+  etfRefresh: () => request.post<any>({ url: '/api/etf/refresh' }),
+  /** 资金监控：scope=pool 池内画像／global 全市场资金榜 */
+  etfFund: (scope: 'pool' | 'global' = 'pool', top = 20) =>
+    request.get<{ scope: string; n: number; items: EtfFundItem[]; time: string }>({
+      url: '/api/etf/fund',
+      params: { scope, top }
+    }),
+  /** 竞价资金快照（9:15–9:35 之外返回最近一次快照，window_ok=false） */
+  etfAuction: () =>
+    request.get<{ window_ok: boolean; items: EtfAuctionItem[]; note?: string; time?: string }>({
+      url: '/api/etf/auction'
+    })
 }

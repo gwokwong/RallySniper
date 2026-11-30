@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from .config import load_config
 BASE = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE / "data" / "etf_cache"
 STATE_FILE = BASE / "data" / "etf_state.json"
+_AUC_FILE = BASE / "data" / "etf_auction_fund.json"
 
 _lock = threading.RLock()
 _bars: dict[str, pd.DataFrame] = {}
@@ -525,6 +527,454 @@ def status() -> dict[str, Any]:
     last = _last_scan or scanstore.load("etf")
     return {"enabled": cfg.etf.enabled, "pool": pool, "last_scan": last,
             "cache_n": len(bars), "state": state}
+
+
+# ----------------------------- 资金监控（盘中 60 秒级） -----------------------------
+#
+# 为什么单独一层：原 intraday_check 只有两条硬线（跌破中轨 / 触及上轨），
+# 属于"价格触发"，不含任何资金维度——涨了不知道是谁买的，跌了不知道是谁卖的。
+# 这里补的是"钱的方向"，数据全部来自现成字段，不新增外部依赖：
+#   · 东财 clist f62/f184：主力净流入 / 主力净占比（大单口径，1683 只全覆盖）
+#   · 腾讯 f7/f8：外盘 / 内盘（主动买 / 主动卖量拆分，相加=成交量）
+#   · 腾讯 f77/f78：折溢价率 / IOPV（ETF 独有，抢筹与折价出货的直接信号）
+#
+# 两个必须记住的失真场景（实测 2026-11-30）：
+#   1) 封板时 ABR 天然偏低——512480 涨停 +10.05%，ABR 只有 0.495，因为成交
+#      都是被卖单砸出来的，排队买盘不成交。所以"封板"要单独标注，不能按 ABR 判弱。
+#   2) IOPV 会滞后——159558 半导体设备ETF 显示折价 -6.36%，但同标的 159516 折价仅
+#      -0.04%，是净值未更新。|溢价| > 3% 一律标"净值待更新"，不参与评分。
+
+_FUND_ALERTED: set[str] = set()
+_FUND_DATE: str | None = None
+# 东财主力净流入（f62）在本机网络层不通（走代理被拒、直连被断），
+# 每轮重试会白等 1.5 秒（3 次退避），所以失败后 30 分钟内不再尝试，
+# 直接用腾讯内外盘口径；若哪天网络恢复，30 分钟后自动重新启用。
+_EM_FUND_RETRY_AT: float = 0.0
+
+
+def _fund_map() -> dict[str, dict[str, Any]]:
+    global _EM_FUND_RETRY_AT
+    if time.time() < _EM_FUND_RETRY_AT:
+        return {}
+    fm = ds.etf_fund_map()
+    if not fm:
+        _EM_FUND_RETRY_AT = time.time() + 1800
+        print("[etfwatch] 东财主力资金不可用，30 分钟内只用腾讯口径（主动买卖+折溢价）")
+    return fm
+
+
+def _clamp(v: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return max(lo, min(hi, v))
+
+
+def _score_net(ratio: float | None) -> float | None:
+    """主力净占比(%) → 0~100：+30% 满分、0 中性 50、−30% 零分（斜率 50/30）。"""
+    if ratio is None:
+        return None
+    return _clamp(50 + float(ratio) * (50 / 30))
+
+
+def _score_vr(vr: float | None) -> float | None:
+    """量比 → 0~100：3 倍满分、1 倍中性、0.3 倍以下归零。"""
+    if vr is None:
+        return None
+    return _clamp(50 + (float(vr) - 1) * 30)
+
+
+def _score_pct(pct: float | None) -> float | None:
+    """当日涨幅 → 0~100：+6% 满分、0 中性、−6% 归零。"""
+    if pct is None:
+        return None
+    return _clamp(50 + float(pct) * (50 / 6))
+
+
+def _score_premium(prem: float | None) -> float | None:
+    """折溢价率(%) → 0~100：+0.8% 满分、0 中性、−0.8% 归零。"""
+    if prem is None:
+        return None
+    return _clamp(50 + float(prem) * 60)
+
+
+def _score_abr(abr: float | None) -> float | None:
+    """主动买占比 → 0~100：0.60 记 90 分、0.50 中性 50、0.40 记 10 分。"""
+    if abr is None:
+        return None
+    return _clamp(50 + (float(abr) - 0.5) * 400)
+
+
+def _grade(score: float) -> tuple[str, str]:
+    if score >= 72:
+        return ("strong", "强流入")
+    if score >= 60:
+        return ("in", "流入")
+    if score >= 45:
+        return ("flat", "中性")
+    if score >= 32:
+        return ("weak", "偏弱")
+    return ("out", "流出")
+
+
+def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
+                 fund: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """单只 ETF 的资金画像：主力净流入 + 量能 + 折溢价 + 主动买卖，合成 0~100 资金分。
+
+    取数优先级：
+      1) 东财 clist（主力净流入口径最正，覆盖成交额前 400 只）；
+      2) 不在前 400 或东财限流 → 腾讯内外盘估算"净主动买入"，标记 proxy，
+         同时用腾讯的量比/涨幅补位（冷门 ETF 也能出分，不会静默）。
+    折溢价只在 |premium| ≤ 3% 时参与评分（超出视为 IOPV 未更新；封板时同样失真）。
+
+    micro/fund 可由调用方批量预取后传入——池内 9 只若逐只取数会变成 9 次腾讯请求，
+    批量后整轮只要 1 次腾讯 + 1 次东财（后者还有 90 秒缓存）。
+    """
+    fm = fund if fund is not None else (_fund_map().get(code) or {})
+    mi = micro if micro is not None else (ds.etf_micro_map([code]).get(code) or {})
+    if not fm and not mi:
+        return None
+    price = mi.get("price") or fm.get("price")
+    if not price:
+        return None
+    pct = mi.get("pct") if mi.get("pct") is not None else fm.get("pct")
+    vr = mi.get("vr") if mi.get("vr") is not None else fm.get("vr")
+    net_in, net_ratio, source = fm.get("net_in"), fm.get("net_ratio"), "eastmoney"
+    if net_in is None and mi.get("out_vol") is not None and mi.get("in_vol") is not None:
+        # 腾讯代理：净主动买入额 =（外盘−内盘）× 手数 × 100 × 均价
+        diff = float(mi["out_vol"]) - float(mi["in_vol"])
+        avg = float(mi.get("avg_price") or price)
+        net_in = diff * 100 * avg
+        amt = float(mi.get("amount") or 0)
+        net_ratio = (net_in / amt * 100) if amt > 0 else None
+        source = "tencent_proxy"
+    prem = mi.get("premium")
+    abr = mi.get("abr")
+    gap_avg = mi.get("gap_to_avg")
+    pct_v = float(pct or 0)
+    # 封板判定（价格贴当日最高且涨幅接近 ETF 涨幅上限）
+    sealed = bool(pct_v >= 9.3 and mi.get("high")
+                  and abs(float(price) - float(mi["high"])) < 1e-6)
+
+    # ---- 加权合成（缺失维度自动归一化，保证池内/全局可比）----
+    # 腾讯代理口径（东财限流时的兜底）只覆盖"主动买−主动卖"，不区分单笔大小，
+    # 与东财大单口径差距大：512480 涨停日东财主力 +5.09 亿，腾讯代理算出 −0.22 亿
+    # （封板时成交都是被卖单砸出来的）。所以代理口径的净额权重砍半，避免误报卖出。
+    net_w = 0.50 if source == "eastmoney" else 0.22
+    pct_w = 0.20 + (0.28 if source != "eastmoney" else 0.0)
+    if sealed:
+        # 封板时涨幅已经饱和（+10% 恒等于满分），信息量转移到"净流入能不能封住"
+        pct_w = 0.05
+        net_w = 0.65 if source == "eastmoney" else 0.35
+    parts: list[tuple[float, float]] = []
+    for w, s in ((net_w, _score_net(net_ratio)), (0.18, _score_vr(vr)), (pct_w, _score_pct(pct_v))):
+        if s is not None:
+            parts.append((w, s))
+    # 封板时 IOPV 与 ABR 同时失真（净值未更新、成交被卖单砸出），两者都不参与评分
+    prem_ok = prem is not None and abs(float(prem)) <= 3.0 and not sealed
+    if prem_ok:
+        sp = _score_premium(prem)
+        if sp is not None:
+            parts.append((0.12, sp))
+    if abr is not None and not sealed:
+        sa = _score_abr(abr)
+        if sa is not None:
+            parts.append((0.10, sa))
+    score = sum(w * s for w, s in parts) / sum(w for w, _ in parts) if parts else 50.0
+    grade, grade_label = _grade(score)
+
+    # ---- 标签：背离信号优先于分数（这才是真正有价值的）----
+    tags: list[str] = []
+    action = "hold"
+    nr = float(net_ratio or 0)
+    if sealed:
+        tags.append("封板中（ABR 失真，看次日承接）")
+    # 背离只在东财大单口径下成立；腾讯代理口径不区分单笔大小，
+    # 涨停日甚至会给出相反符号，所以代理数据只出分数、不下"派发/吸筹"结论。
+    diverged = False
+    if source == "eastmoney":
+        if pct_v > 1.5 and nr < -3.0:
+            tags.append("拉高派发")
+            action = "sell_watch"
+            diverged = True
+        elif pct_v < -1.0 and nr > 3.0:
+            tags.append("逆势吸筹")
+            action = "buy_watch"
+            diverged = True
+    if not diverged and not sealed:
+        if score >= 72 and (gap_avg is None or gap_avg >= 0):
+            action = "buy_watch"
+        elif score <= 32 and (gap_avg is None or gap_avg < 0):
+            action = "sell_watch"
+    if prem is not None and abs(float(prem)) > 3.0:
+        tags.append(f"净值待更新（溢价{float(prem):+.1f}%）")
+    elif prem is not None and float(prem) >= 0.5:
+        tags.append("溢价抢筹")
+    elif prem is not None and float(prem) <= -0.8:
+        tags.append("折价出货")
+    if (mi.get("weicha") is not None and (mi.get("volume") or 0) > 0
+            and float(mi["weicha"]) > float(mi["volume"]) * 0.005):
+        tags.append("买盘挂单占优")
+
+    return {
+        "code": code, "name": name or mi.get("name") or fm.get("name") or code,
+        "price": round(float(price), 4), "pct": round(pct_v, 2),
+        "vr": round(float(vr), 2) if vr is not None else None,
+        "net_in_yi": round(float(net_in) / 1e8, 2) if net_in is not None else None,
+        "net_ratio": round(nr, 2) if net_ratio is not None else None,
+        "abr": round(float(abr), 3) if abr is not None else None,
+        "premium": round(float(prem), 2) if prem is not None else None,
+        "gap_to_avg": round(float(gap_avg), 2) if gap_avg is not None else None,
+        "amount_yi": round(float(fm.get("amount") or mi.get("amount") or 0) / 1e8, 2),
+        "score": round(score, 1), "grade": grade, "grade_label": grade_label,
+        "tags": [t for t in tags if t], "action": action, "source": source,
+    }
+
+
+def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
+    """资金扫描：pool=池内（含持仓）／global=全市场资金榜。
+
+    全市场口径按成交额前 400 只（东财一页 100 条），先按资金分排，再给前 top 只
+    补腾讯微观结构（溢价/ABR）——全局榜单加溢价才有意义，否则只看"谁成交大"。
+    冷却：同一标的 5 分钟内不重复计入提醒（由 fund_alerts 负责去重）。
+    """
+    if scope == "global":
+        # 全市场：新浪列表（1743 只）取成交额前 top*15 只 + 腾讯微观，纯腾讯/新浪链路，
+        # 不依赖东财（本机东财 push2 在网络层不通，见 datasource.etf_universe 注释）。
+        snap = ds.etf_flow_snapshot(top=max(200, top * 15))
+        rows = []
+        for code, m in snap.items():
+            if m.get("is_cash"):                      # 货币/债券/理财 ETF 不进资金榜
+                continue
+            if (m.get("amount") or 0) < 5e7:          # 成交额 5000 万以下不进榜
+                continue
+            p = fund_profile(code, m.get("name", ""), micro=m, fund={})
+            if not p:
+                continue
+            rows.append(p)
+        rows.sort(key=lambda r: -r["score"])
+        return {"scope": "global", "n": len(rows), "items": rows[:top],
+                "time": datetime.now().isoformat(timespec="seconds")}
+
+    # 池内（含手动持仓中的 ETF）——批量取数，整轮只 1 次腾讯 + 1 次东财（后者 90 秒缓存）
+    pool = _pool_codes()
+    codes = [c for c, _ in pool]
+    names = dict(pool)
+    held = _held_codes()
+    micro = ds.etf_micro_map(codes)
+    fm_all = _fund_map()
+    items = []
+    for code in codes:
+        p = fund_profile(code, names.get(code, ""),
+                         micro=micro.get(code) or {}, fund=fm_all.get(code) or {})
+        if not p:
+            continue
+        p["in_position"] = code in held
+        items.append(p)
+    items.sort(key=lambda r: -r["score"])
+    return {"scope": "pool", "n": len(items), "items": items,
+            "time": datetime.now().isoformat(timespec="seconds")}
+
+
+def fund_alerts() -> dict[str, Any]:
+    """资金驱动的盘中提醒（与 intraday_check 并行，但独立去重）。
+
+    只在"状态跃迁"时提醒一次，不做每轮重复：
+      · 买入候选：资金分 ≥72 且站上分时均价（或"逆势吸筹"背离）→ 提示关注；
+      · 卖出预警：持仓 +（"拉高派发"背离 或 资金分 ≤32 且跌破均价 或 折价出货）。
+    涨停封板标的只提示"封板"，不发买入信号——封板时 ABR/资金分都会失真。
+    """
+    global _FUND_DATE
+    cfg = load_config()
+    if not cfg.etf.enabled or not getattr(cfg.etf, "fund_enabled", True):
+        return {"success": False, "error": "未启用", "alerts": []}
+    today_raw = str(ds.effective_trading_date()["date"])
+    today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
+    if _FUND_DATE != today:
+        _FUND_ALERTED.clear()
+        _FUND_DATE = today
+    res = fund_scan("pool")
+    alerts: list[dict[str, Any]] = []
+    for it in res["items"]:
+        code = it["code"]
+        if it.get("in_position"):
+            reason = None
+            if "拉高派发" in it["tags"]:
+                reason = f"涨{it['pct']:+.1f}% 但主力净流出 {it['net_in_yi']}亿（净占比{it['net_ratio']:+.1f}%）——拉高派发"
+            elif it["score"] <= 32 and (it.get("gap_to_avg") is not None and it["gap_to_avg"] < 0):
+                reason = f"资金分{it['score']}（{it['grade_label']}）且跌破分时均价{it['gap_to_avg']:+.2f}%"
+            elif "折价出货" in it["tags"]:
+                reason = f"场内折价 {it['premium']:+.2f}%，卖压强于净值"
+            if reason and f"{code}:fund_sell" not in _FUND_ALERTED:
+                _FUND_ALERTED.add(f"{code}:fund_sell")
+                alerts.append({**it, "direction": "down", "kind": "资金卖出", "reason": reason})
+            continue
+        if "封板中（ABR 失真，看次日承接）" in it["tags"]:
+            if f"{code}:fund_seal" not in _FUND_ALERTED:
+                _FUND_ALERTED.add(f"{code}:fund_seal")
+                ney = it.get("net_in_yi")
+                flow = (f"主力净流入 {ney}亿" if (ney or 0) > 0
+                        else f"但主动卖压 {abs(ney or 0)}亿（封板未消化）")
+                alerts.append({**it, "direction": "up", "kind": "封板提示",
+                               "reason": f"已封板（{it['pct']:+.1f}%），{flow}——"
+                                         f"次日看竞价承接，不在板上追"})
+            continue
+        # 代理口径（腾讯内外盘）没有大单概念、且封板时会给出相反符号，
+        # 门槛从 72 提到 78，宁可漏报也不误报买入；但保留一条"主动买显著占优"的通道
+        # （ABR≥0.58 且分数≥70），否则代理口径下会长期静默。
+        thr = 72 if it.get("source") == "eastmoney" else 78
+        strong_abr = (it.get("abr") is not None and float(it["abr"]) >= 0.58
+                      and it["score"] >= 70)
+        if "逆势吸筹" in it["tags"] and f"{code}:fund_buy" not in _FUND_ALERTED:
+            _FUND_ALERTED.add(f"{code}:fund_buy")
+            alerts.append({**it, "direction": "up", "kind": "逆势吸筹",
+                           "reason": f"跌{it['pct']:+.1f}% 但主力净流入 {it['net_in_yi']}亿"
+                                     f"（净占比{it['net_ratio']:+.1f}%、量比{it['vr']}）——逆势吸筹"})
+        elif ((it["score"] >= thr or strong_abr)
+              and (it.get("gap_to_avg") is not None and it["gap_to_avg"] >= 0)
+              and f"{code}:fund_buy" not in _FUND_ALERTED):
+            _FUND_ALERTED.add(f"{code}:fund_buy")
+            alerts.append({**it, "direction": "up", "kind": "资金流入",
+                           "reason": f"资金分{it['score']}｜主力净流入 {it['net_in_yi']}亿"
+                                     f"（净占比{it['net_ratio']:+.1f}%）｜量比{it['vr']}｜"
+                                     f"站上分时均价{it['gap_to_avg']:+.2f}%"})
+    if alerts and push_notify_enabled(cfg):
+        title = f"【ETF 资金预警】{datetime.now().strftime('%H:%M')} {len(alerts)} 条"
+        body = ""
+        for a in alerts:
+            body += f"\n- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜{a['reason']}"
+        body += ("\n\n口径：主力净流入＝东财大单口径；ABR＝主动买占比；溢价＝场内价/IOPV−1。\n"
+                 "ETF 为 T+1，当日买入不可当日卖出；封板标的只做次日承接判断。")
+        try:
+            notifications.add(title, body, [], kind="etf")
+            if cfg.notification:
+                notifier.broadcast(cfg.notification, title, body, [])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etfwatch] 资金预警推送失败: {exc}")
+    return {"success": True, "date": today, "alerts": alerts, "checked": res["n"],
+            "time": res["time"]}
+
+
+# ----------------------------- 竞价资金判断（9:25） -----------------------------
+
+def _auc_layer(gap: float, share_ratio: float | None) -> tuple[str, str, str]:
+    """ETF 竞价量价分层 → (标签, 提示, 动作)。
+
+    与个股竞价矩阵的区别：ETF 有折溢价与套利盘，且 T+1 当日买入不可卖，
+    所以"高开抢筹"对 ETF 不是买点而是"次日承接观察点"；
+    真正可操作的是"平开放量"（当日买入成本接近净值）与"低开放量"（承接）。
+    share_ratio = 竞价成交量 / 昨日全天成交量（%），衡量竞价参与度。
+    """
+    r = share_ratio
+    rs = f"竞价量占昨量{r:.1f}%" if r is not None else "竞价量占昨量--"
+    heavy = r is not None and r >= 2.0
+    light = r is not None and r < 0.6
+    if gap >= 2.5:
+        if heavy:
+            return ("高开抢筹·强", f"{rs}——资金抢跑，但 T+1 当日买入成本高，等开盘回踩均价", "watch")
+        if light:
+            return ("高开缩量·虚", f"{rs}——无量高开，冲高回落概率大", "avoid")
+        return ("高开·量中性", f"{rs}——看开盘后能否站稳分时均价", "watch")
+    if gap >= 0.8:
+        if heavy:
+            return ("高开放量·承接", f"{rs}——承接良好，回踩均价可分批", "watch")
+        return ("温和高开", f"{rs}——量价中性", "hold")
+    if gap > -0.8:
+        if heavy:
+            return ("平开放量★", f"{rs}——最强组合：竞价有量、成本贴近净值，当日可布局", "buy")
+        if light:
+            return ("平开缩量", f"{rs}——参与度低，等盘中资金确认", "hold")
+        return ("平开·量中性", f"{rs}——等 10:00 前资金方向", "hold")
+    if gap > -2.5:
+        if heavy:
+            return ("低开放量·承接", f"{rs}——恐慌盘有承接，等翻红再跟", "watch")
+        return ("小幅低开", f"{rs}——弱势观察", "hold")
+    if heavy:
+        return ("深低开放量·出逃", f"{rs}——竞价放量杀跌，持仓者优先减", "sell")
+    return ("深低开缩量", f"{rs}——无量阴跌，规避", "avoid")
+
+
+def auction_fund(push: bool = True) -> dict[str, Any]:
+    """9:25 集合竞价资金判断：池内每只 ETF 的竞价量占比 + 高开幅度 + 折溢价。
+
+    数据口径：9:25 时连续竞价还没开始，腾讯行情的成交量(f6)/成交额(f37)
+    就是竞价成交，所以直接读即可；昨日成交量取 ETF 日线缓存最后一根（today 之前）。
+    这里用"竞价量/昨日全天量"而不是金额占比——ETF 价格低、份额大，
+    份额比在不同价位 ETF 之间更可比。
+    """
+    cfg = load_config()
+    ec = cfg.etf
+    if not ec.enabled or not getattr(ec, "auction_enabled", True):
+        return {"success": False, "error": "未启用", "items": []}
+    today_raw = str(ds.effective_trading_date()["date"])
+    today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
+    # 时段守卫：只有 9:15–9:35 之间，腾讯的成交量(f6)才等于"竞价成交"；
+    # 9:35 之后它是全天累计量，拿它算"竞价量占昨量"会得到 100%+ 的荒谬值。
+    hm = datetime.now().strftime("%H:%M")
+    window_ok = "09:15" <= hm <= "09:35"
+    if not window_ok:
+        try:
+            last = json.loads(_AUC_FILE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            last = {}
+        has_today = last.get("date") == today and bool(last.get("items"))
+        note = (f"当前 {hm} 不在竞价窗口（9:15–9:35）；"
+                + (f"以下为 {str(last.get('time', ''))[11:16]} 的竞价快照，收盘后无法回溯竞价量"
+                   if has_today else "今日暂无竞价快照（9:26 自动生成并推送）"))
+        return {"success": True, "date": today, "window_ok": False,
+                "items": last.get("items", []) if has_today else [], "note": note}
+    pool = _pool_codes()
+    if not pool:
+        return {"success": True, "items": [], "date": today}
+    micro = ds.etf_micro_map([c for c, _ in pool])
+    bars = _load_bars()
+    held = _held_codes()
+    items: list[dict[str, Any]] = []
+    for code, name in pool:
+        m = micro.get(code) or {}
+        price, pre = m.get("price"), m.get("pre_close")
+        if not price or not pre:
+            continue
+        gap = (float(price) / float(pre) - 1) * 100
+        auc_vol = (float(m.get("volume") or 0)) * 100     # 手 → 份
+        prev_vol = None
+        df = bars.get(code)
+        if df is not None:
+            hist = df[df["date"].astype(str).str[:10] < today]
+            if len(hist):
+                prev_vol = float(hist["volume"].iloc[-1])
+        ratio = (auc_vol / prev_vol * 100) if (prev_vol and prev_vol > 0) else None
+        label, note, advice = _auc_layer(gap, ratio)
+        if code in held and advice in ("sell", "avoid"):
+            advice = "sell"
+        items.append({"code": code, "name": name or m.get("name", code),
+                      "price": round(float(price), 4), "gap": round(gap, 2),
+                      "auc_vol_wan": round(auc_vol / 1e4, 1),
+                      "share_ratio": round(ratio, 2) if ratio is not None else None,
+                      "premium": m.get("premium"),
+                      "layer": label, "note": note, "advice": advice,
+                      "in_position": code in held})
+    items.sort(key=lambda x: (-(x["gap"] or 0)))
+    result = {"success": True, "date": today, "window_ok": True, "items": items,
+              "time": datetime.now().isoformat(timespec="seconds")}
+    try:  # 落盘：收盘后页面仍能看到"今天的竞价长什么样"
+        _AUC_FILE.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    act = [x for x in items if x["advice"] in ("buy", "sell", "watch")]
+    if push and items and push_notify_enabled(cfg):
+        title = f"【ETF 竞价资金·{datetime.now().strftime('%H:%M')}】{len(act)} 只值得看"
+        body = ""
+        for x in items:
+            body += (f"\n- {x['name']}({x['code']}) 竞价{x['gap']:+.2f}%｜{x['layer']}｜"
+                     f"量{x['auc_vol_wan']}万份｜{x['note']}"
+                     + ("｜【持仓】" if x["in_position"] else ""))
+        body += ("\n\nETF 为 T+1：竞价高开不等于当日买点；"
+                 "「平开放量」是唯一成本贴近净值的可布局形态。")
+        try:
+            notifications.add(title, body, [], kind="etf")
+            if cfg.notification:
+                notifier.broadcast(cfg.notification, title, body, [])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etfwatch] 竞价资金推送失败: {exc}")
+    return result
 
 
 # ----------------------------- 盘中预警（每5分钟） -----------------------------

@@ -1402,5 +1402,235 @@ def etf_spot(ttl: int = 30) -> list[dict[str, Any]]:
 
 
 def etf_universe() -> list[dict[str, Any]]:
-    """全市场 ETF 列表（搜索添加池子用，长缓存）。"""
-    return etf_spot(ttl=3600)
+    """全市场 ETF 列表（搜索池子/资金榜用，长缓存）。
+
+    数据源顺序：新浪 `fund_etf_category_sina`（1743 只、0.4 秒、不走东财）→ 东财兜底。
+
+    为什么换成新浪优先：东财 push2 在本机走系统代理会被直接拒绝
+    （ProxyError / RemoteDisconnected，直连也一样），历史上被误记为"限流"。
+    而腾讯 qt.gtimg.cn / 新浪都不受影响，所以 ETF 列表这条链路改走新浪，
+    把东财只当"如果能用就用"的增强项（主力净流入 f62）。
+    """
+    def fetch() -> list[dict[str, Any]] | None:
+        try:
+            fn = find_function("fund_etf_category_sina")
+            if fn:
+                df = _safe_call(fn[0], symbol="ETF基金")
+                if df is not None and not df.empty:
+                    rows: list[dict[str, Any]] = []
+                    for _, r in df.iterrows():
+                        code = str(r.get("代码") or "").strip()[-6:]
+                        if len(code) != 6 or not code.isdigit():
+                            continue
+                        def num(col: str) -> float | None:
+                            v = r.get(col)
+                            try:
+                                f = float(v)
+                                return None if f != f else f
+                            except Exception:  # noqa: BLE001
+                                return None
+                        rows.append({
+                            "code": code, "name": str(r.get("名称") or code),
+                            "price": num("最新价"), "pct": num("涨跌幅"),
+                            "volume": num("成交量"), "amount": num("成交额"),
+                            "pre_close": num("昨收"), "vr": None, "turnover": None,
+                            "source": "sina",
+                        })
+                    if rows:
+                        return rows
+        except Exception as exc:  # noqa: BLE001
+            print(f"[datasource] etf_universe 新浪失败: {str(exc)[:60]}")
+        return etf_spot(3600) or None
+
+    return cache.get_or_fetch("etf_universe", 600, fetch) or []
+
+
+# 货币/债券/理财类 ETF 不是"资金进攻"标的，进资金榜只会占名额（成交额天然巨大）
+_ETF_CASH_WORDS = ("货币", "短融", "日利", "现金", "国债", "政金债", "地方债", "信用债",
+                   "理财", "添利", "保证金", "活期")
+
+
+def etf_flow_snapshot(top: int = 400) -> dict[str, dict[str, Any]]:
+    """全市场 ETF 资金快照：新浪列表按成交额取前 top 只 + 腾讯微观结构合并。
+
+    不使用东财：东财 push2 在本机网络层不通（见 etf_universe 注释），
+    而"资金进入"的判断不必依赖大单口径——ETF 有申赎套利机制，
+    主动买卖失衡 + 折溢价 + 量比 三者组合已经能刻画抢筹/出货：
+      · 抢筹：主动买占比高 + 溢价转正 + 放量
+      · 出货：主动卖占比高 + 折价 + 放量
+    返回 {code: {...}}，字段与 etf_micro_map 一致，额外补 name/pct/amount。
+    """
+    uni = [x for x in etf_universe() if x.get("price")]
+    if not uni:
+        return {}
+    for x in uni:
+        if any(w in str(x.get("name") or "") for w in _ETF_CASH_WORDS):
+            x["_cash"] = True
+    uni.sort(key=lambda x: -(float(x.get("amount") or 0)))
+    picked = uni[:max(20, top)]
+    micro = etf_micro_map([x["code"] for x in picked])
+    out: dict[str, dict[str, Any]] = {}
+    for x in picked:
+        code = x["code"]
+        m = micro.get(code) or {}
+        if not m.get("price"):
+            continue
+        m = dict(m)
+        m["name"] = x.get("name") or m.get("name") or code
+        m["pct"] = m.get("pct") if m.get("pct") is not None else x.get("pct")
+        m["amount"] = m.get("amount") or x.get("amount")
+        m["is_cash"] = bool(x.get("_cash"))
+        out[code] = m
+    return out
+
+
+# ----------------------------- ETF 资金流 / 微观结构 -----------------------------
+
+_ETF_FUND_URL = "https://push2.eastmoney.com/api/qt/clist/get"
+_ETF_FUND_FIELDS = "f2,f3,f6,f8,f10,f12,f14,f15,f16,f17,f18,f62,f66,f72,f184"
+# 东财 ETF 板块代码：沪市 ETF / 深市 ETF / 跨市场 ETF / 货币 ETF
+_ETF_FS = "b:MK0021,b:MK0022,b:MK0023,b:MK0024"
+
+
+def etf_fund_map(pages: int = 4, ttl: int = 90) -> dict[str, dict[str, Any]]:
+    """全市场 ETF 资金流快照（东财 clist，按成交额降序取前 pages×100 只）。
+
+    ETF 的「资金进入」有官方口径，不用自己拿内外盘去猜：
+      f62  主力净流入（元）= f66 超大单 + f72 大单（实测 159516：15.78 亿 + (−8.70 亿) = 7.08 亿 ✓）
+      f184 主力净占比（%）＝ 主力净流入 / 成交额
+    这两个字段对 ETF 是有效的（1683 只全部有值），且比"外盘−内盘"更贴近
+    "大资金进出"这个语义——内外盘只区分主动方向，不区分单笔大小。
+
+    为什么按成交额降序只取前 400 只：东财单页上限 100 条、全市场 1683 只，
+    盘中每轮都要用，翻 17 页会明显提高被限流概率；而尾部 ETF 成交额常不足百万，
+    谈不上"资金进入"。池内标的若不在前 400，用 `etf_micro_map` 的腾讯按码兜底。
+
+    返回 {code: {...}}；取数失败返回 {}（TTLCache 熔断期会回放上次成功值）。
+    """
+    def fetch() -> dict[str, dict[str, Any]] | None:
+        try:
+            import requests
+        except Exception:  # noqa: BLE001
+            return None
+        import time as _t
+        out: dict[str, dict[str, Any]] = {}
+        for pn in range(1, max(1, pages) + 1):
+            diff = None
+            # 东财偶发连接重置（实测 3 次里会撞 1 次），单页重试 3 次再放弃；
+            # 放弃后不返回残缺结果——半份数据比没数据更危险（会把冷门标的误判成无资金）。
+            for attempt in range(3):
+                try:
+                    r = requests.get(_ETF_FUND_URL, params={
+                        "pn": pn, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+                        "fid": "f6", "fs": _ETF_FS, "fields": _ETF_FUND_FIELDS,
+                    }, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+                    diff = (r.json().get("data") or {}).get("diff") or []
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    if attempt == 2:
+                        print(f"[datasource] etf_fund_map 第{pn}页失败(已重试3次): {str(exc)[:60]}")
+                    else:
+                        _t.sleep(0.4 * (attempt + 1))
+            if diff is None:
+                return None
+            if not diff:
+                break
+            for x in diff:
+                code = str(x.get("f12") or "").zfill(6)
+                if len(code) != 6 or not code.isdigit():
+                    continue
+                def num(k: str) -> float | None:
+                    v = x.get(k)
+                    return float(v) if isinstance(v, (int, float)) else None
+                px = num("f2")
+                if not px:
+                    continue
+                out[code] = {
+                    "code": code, "name": str(x.get("f14") or code),
+                    "price": px, "pct": num("f3"), "amount": num("f6"),
+                    "turnover": num("f8"), "vr": num("f10"),
+                    "high": num("f15"), "low": num("f16"),
+                    "open": num("f17"), "pre_close": num("f18"),
+                    "net_in": num("f62"), "net_ratio": num("f184"),
+                    "super_in": num("f66"), "big_in": num("f72"),
+                    "source": "eastmoney",
+                }
+        return out or None
+
+    return cache.get_or_fetch(f"etf_fund_{pages}", ttl, fetch) or {}
+
+
+def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """腾讯 ETF 微观结构：主动买/卖盘、成交均价、IOPV、折溢价率、委差。
+
+    腾讯 qt.gtimg.cn 的 ETF 行情行里这些字段一直都有，只是 `_tencent_spot_df`
+    只解析到量比(f49)就停了——外盘(f7)/内盘(f8)/均价(f51)/委差(f50)/
+    折溢价(f77)/IOPV(f78) 全被丢掉。对 ETF 来说折溢价是最直接的抢筹/出货信号：
+    场内价格显著高于 IOPV＝有人愿意溢价抢筹，显著低于 IOPV＝折价抛售。
+
+    字段口径（实测 512480 2026-11-30）：
+      f7=13670220 f8=13941295，两者相加正好等于成交量 f6 → 主动买/卖量拆分，可靠
+      f51=0.827 = 成交额/成交量 → 当日成交均价
+      f77=-2.03 f78=0.8605 → 0.843/0.8605−1 = −2.03% ✓（折价 2%）
+    """
+    want = [str(c).zfill(6) for c in (codes or [])]
+    if not want:
+        return {}
+    try:
+        import requests
+    except Exception:  # noqa: BLE001
+        return {}
+    syms, back = [], {}
+    for c in want:
+        s = ("sh" if c.startswith(("5", "6", "9")) else "sz") + c
+        syms.append(s)
+        back[s[2:]] = c
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        import requests
+        sess = requests.Session()
+    except Exception:  # noqa: BLE001
+        return {}
+    # 分批：腾讯单次 URL 过长会静默截断（实测一次塞 400 个只回 181 个），
+    # 80 个/批既能拿全，也不会把 URL 拉爆。
+    for i in range(0, len(syms), 80):
+        batch = syms[i:i + 80]
+        try:
+            r = sess.get("https://qt.gtimg.cn/q=" + ",".join(batch), timeout=8,
+                         headers={"User-Agent": "Mozilla/5.0"})
+            r.encoding = "gbk"
+        except Exception as exc:  # noqa: BLE001
+            print(f"[datasource] etf_micro_map 第{i // 80 + 1}批失败: {str(exc)[:60]}")
+            continue
+        for seg in r.text.split(";"):
+            seg = seg.strip()
+            if "~" not in seg:
+                continue
+            f = seg.split("~")
+            if len(f) < 80 or not f[2]:
+                continue
+            code = back.get(f[2].zfill(6))
+            if not code:
+                continue
+
+            def num(idx: int) -> float | None:
+                try:
+                    return float(f[idx])
+                except Exception:  # noqa: BLE001
+                    return None
+            outv, inv = num(7), num(8)
+            abr = (outv / (outv + inv)) if (outv is not None and inv is not None and outv + inv > 0) else None
+            price, avg = num(3), num(51)
+            out[code] = {
+                "code": code, "name": f[1], "price": price, "pre_close": num(4), "open": num(5),
+                "volume": num(6), "out_vol": outv, "in_vol": inv,
+                "abr": round(abr, 4) if abr is not None else None,
+                "avg_price": avg,
+                "gap_to_avg": round((price / avg - 1) * 100, 3) if (price and avg) else None,
+                "pct": num(32), "high": num(33), "low": num(34),
+                "amount": (num(37) or 0) * 10000,
+                "turnover": num(38), "vr": num(49),
+                "weicha": num(50), "premium": num(77), "iopv": num(78),
+                "source": "tencent",
+            }
+    return out

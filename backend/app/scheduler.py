@@ -866,6 +866,36 @@ def _etf_scan_job() -> None:
         print(f"[scheduler] ETF扫描失败: {exc}")
 
 
+def _etf_fund_job() -> None:
+    """ETF 资金监控（默认 60 秒，仅交易时段）：主力净流入/主动买卖/折溢价驱动的买卖提醒。
+
+    与 _etf_intraday_job（5 分钟、价格硬线）互补：
+    价格告诉你"到了位置"，资金告诉你"这波是谁在买/卖"。两者各自去重，不会互相吞信号。
+    """
+    try:
+        if ds.market_status()["status"] not in ("trading",):
+            return
+        r = etfwatch.fund_alerts()
+        if r.get("alerts"):
+            print(f"[scheduler] ETF资金预警: {len(r['alerts'])} 条")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] ETF资金预警失败: {exc}")
+
+
+def _etf_auction_fund_job() -> None:
+    """ETF 竞价资金判断（9:26:30，晚于个股竞价扫描 30 秒，避免两封邮件挤在一起）。"""
+    try:
+        if ds.market_status()["status"] == "closed":
+            return
+        tdate = ds.effective_trading_date()["date"]
+        if not scanstore.claim_once(f"etf_auction_{tdate}"):
+            return
+        r = etfwatch.auction_fund()
+        print(f"[scheduler] ETF竞价资金: {len(r.get('items', []))} 只")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] ETF竞价资金失败: {exc}")
+
+
 def run_market_push(push_time: str | None = None, source: str = "系统定时") -> dict[str, Any]:
     """执行一次全市场扫描 + 站内通知 + 邮件推送（成功后落盘为「上一次全市场机会」）。"""
     result = market_scan.scan_market(push_time=push_time)
@@ -1286,6 +1316,19 @@ def start() -> dict[str, Any]:
                                             timezone="Asia/Shanghai"),
                     id="etf_intraday", max_instances=1, coalesce=True,
                 )
+            if getattr(cfg.etf, "fund_enabled", False):
+                _scheduler.add_job(
+                    _etf_fund_job,
+                    trigger=IntervalTrigger(seconds=max(30, int(cfg.etf.fund_interval_seconds)),
+                                            timezone="Asia/Shanghai"),
+                    id="etf_fund", max_instances=1, coalesce=True,
+                )
+            if getattr(cfg.etf, "auction_enabled", False):
+                _scheduler.add_job(
+                    _etf_auction_fund_job,
+                    trigger=CronTrigger(hour=9, minute=26, second=30, timezone="Asia/Shanghai"),
+                    id="etf_auction_fund", max_instances=1, coalesce=True,
+                )
         if cfg.scan.auc_absorb_enabled:
             au_h, au_m = cfg.scan.auc_absorb_time.split(":")
             _scheduler.add_job(
@@ -1462,6 +1505,10 @@ def refresh() -> dict[str, Any]:
                     trigger=CronTrigger(hour=int(fz_h), minute=int(fz_m), timezone="Asia/Shanghai"),
                     id="etf_freeze", max_instances=1, coalesce=True,
                 )
+            if _scheduler.get_job("etf_fund"):
+                _scheduler.remove_job("etf_fund")
+            if _scheduler.get_job("etf_auction_fund"):
+                _scheduler.remove_job("etf_auction_fund")
             if _scheduler.get_job("etf_intraday"):
                 _scheduler.remove_job("etf_intraday")
             if cfg.etf.intraday_enabled:
@@ -1470,6 +1517,19 @@ def refresh() -> dict[str, Any]:
                     trigger=IntervalTrigger(minutes=max(1, int(cfg.etf.intraday_interval_minutes)),
                                             timezone="Asia/Shanghai"),
                     id="etf_intraday", max_instances=1, coalesce=True,
+                )
+            if getattr(cfg.etf, "fund_enabled", False):
+                _scheduler.add_job(
+                    _etf_fund_job,
+                    trigger=IntervalTrigger(seconds=max(30, int(cfg.etf.fund_interval_seconds)),
+                                            timezone="Asia/Shanghai"),
+                    id="etf_fund", max_instances=1, coalesce=True,
+                )
+            if getattr(cfg.etf, "auction_enabled", False):
+                _scheduler.add_job(
+                    _etf_auction_fund_job,
+                    trigger=CronTrigger(hour=9, minute=26, second=30, timezone="Asia/Shanghai"),
+                    id="etf_auction_fund", max_instances=1, coalesce=True,
                 )
         if _scheduler.get_job("auction_watch"):
             _scheduler.remove_job("auction_watch")

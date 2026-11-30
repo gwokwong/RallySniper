@@ -883,6 +883,22 @@ def etf_hotlist(limit: int = 15) -> dict[str, Any]:
     return ok(etfwatch.hotlist(limit))
 
 
+@app.get("/api/etf/fund")
+def etf_fund(scope: str = "pool", top: int = 20) -> dict[str, Any]:
+    """ETF 资金监控。
+
+    scope=pool：池内逐只画像（主力净流入/主动买占比/折溢价/资金分/标签/建议）；
+    scope=global：全市场资金榜（成交额前 400 只按资金分排序，前 top 只补折溢价）。
+    """
+    return ok(etfwatch.fund_scan(scope if scope in ("pool", "global") else "pool", top))
+
+
+@app.get("/api/etf/auction")
+def etf_auction(push: bool = False) -> dict[str, Any]:
+    """ETF 竞价资金判断（9:26 自动推一次；页面手动查看时 push=false 不重复推）。"""
+    return ok(etfwatch.auction_fund(push=push))
+
+
 @app.post("/api/etf/pool")
 def etf_pool_add(payload: dict[str, Any]) -> dict[str, Any]:
     code = str(payload.get("code") or "").strip()

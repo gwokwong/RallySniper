@@ -507,6 +507,15 @@ class EtfConfig(BaseModel):
                                                "未持仓标的盘中触及突破位→买入预警（当日买入T+1次日起可卖）。"
                                                "预警≠确认——执行仍以 15:20 收盘复核为准（该口径已经回测验证）")
     intraday_interval_minutes: int = Field(default=5, ge=1, le=30, description="盘中预警轮询间隔(分钟)")
+    fund_enabled: bool = Field(default=True,
+                               description="ETF 资金监控（60 秒级）：东财主力净流入 + 腾讯主动买卖/折溢价，"
+                                           "出「资金流入→可买」「拉高派发/折价出货→减」提醒。"
+                                           "与价格硬线（跌破中轨/触及上轨）互补，两者独立去重")
+    fund_interval_seconds: int = Field(default=60, ge=30, le=600,
+                                       description="ETF 资金扫描间隔(秒)：池内走腾讯按码，成本极低")
+    auction_enabled: bool = Field(default=True,
+                                  description="ETF 竞价资金判断（9:25）：竞价量占昨量 + 高开幅度 + 折溢价，"
+                                              "给「平开放量=可布局 / 高开抢筹=等回踩 / 深低开放量=减」")
     refresh_time: str = Field(default="15:12", description="ETF K线缓存刷新时点（须晚于个股 kline_refresh 15:10）")
     scan_time: str = Field(default="15:20", description="ETF 策略扫描推送时点（收盘确认口径，信号次日执行）")
 

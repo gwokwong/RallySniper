@@ -2,7 +2,15 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { monitorApi } from '@/api/monitor'
-import type { EtfPoolItem, EtfSignal, EtfSearchItem, EtfScanItem } from '@/api/monitor'
+import type {
+  EtfAuctionItem,
+  EtfFundItem,
+  EtfPoolItem,
+  EtfScanItem,
+  EtfScanSignal,
+  EtfSearchItem,
+  EtfSignal
+} from '@/api/monitor'
 
 defineOptions({ name: 'EtfMonitor' })
 
@@ -18,6 +26,13 @@ const searchResults = ref<EtfSearchItem[]>([])
 const searching = ref(false)
 const hotlist = ref<{ pct: EtfSearchItem[]; volume: EtfSearchItem[]; n: number } | null>(null)
 const activeTab = ref('pool')
+// 资金监控
+const fundScope = ref<'pool' | 'global'>('pool')
+const fundItems = ref<EtfFundItem[]>([])
+const fundLoading = ref(false)
+const fundTime = ref('')
+const auction = ref<EtfAuctionItem[]>([])
+const auctionNote = ref('')
 
 const loadData = async () => {
   loading.value = true
@@ -92,6 +107,47 @@ const loadHotlist = async () => {
   hotlist.value = await monitorApi.etfHotlist(15)
 }
 
+/** 资金监控（池内/全市场） */
+const loadFund = async () => {
+  fundLoading.value = true
+  try {
+    const r = await monitorApi.etfFund(fundScope.value, 20)
+    fundItems.value = r.items || []
+    fundTime.value = (r.time || '').replace('T', ' ').slice(5, 16)
+  } finally {
+    fundLoading.value = false
+  }
+}
+
+/** 竞价资金快照（9:15–9:35 之外返回最近一次） */
+const loadAuction = async () => {
+  try {
+    const r = await monitorApi.etfAuction()
+    auction.value = r.items || []
+    auctionNote.value = r.window_ok ? `竞价窗口内实时（${(r.time || '').slice(11, 16)}）` : (r.note || '')
+  } catch {
+    auction.value = []
+  }
+}
+
+const fundAdd = async (row: EtfFundItem) => {
+  await monitorApi.etfPoolAdd(row.code, row.name)
+  ElMessage.success(`${row.name} 已加入池子`)
+  await loadData()
+}
+
+/** 建议 → 标签颜色（A 股习惯：红=偏多，绿=偏空） */
+const actTag = (a?: string): 'danger' | 'success' | 'info' =>
+  a === 'buy_watch' ? 'danger' : a === 'sell_watch' ? 'success' : 'info'
+const actLabel = (a?: string) =>
+  ({ buy_watch: '可关注', sell_watch: '减仓关注', hold: '—' })[a || 'hold'] || '—'
+const scoreType = (v: number): 'danger' | 'warning' | 'success' | 'info' =>
+  v >= 72 ? 'danger' : v >= 60 ? 'warning' : v <= 32 ? 'success' : 'info'
+const advTag = (a?: string): 'danger' | 'success' | 'warning' | 'info' =>
+  a === 'buy' ? 'danger' : a === 'sell' ? 'success' : a === 'watch' ? 'warning' : 'info'
+const advLabel = (a?: string) =>
+  ({ buy: '可布局', sell: '减仓', watch: '观察', hold: '中性', avoid: '回避' })[a || 'hold'] || '—'
+
 const onTabChange = (tab: string) => {
   if (tab === 'hot') loadHotlist()
 }
@@ -120,7 +176,11 @@ const outTag = (o?: string) =>
 const outLabel = (o?: string) =>
   ({ resolved: '已验证', pending: '待验证', no_data: '无数据' })[o || 'pending'] || '--'
 
-onMounted(loadData)
+onMounted(() => {
+  loadData()
+  loadFund()
+  loadAuction()
+})
 </script>
 
 <template>
@@ -198,6 +258,156 @@ onMounted(loadData)
               {{ row.in_position ? '取消持有' : '标记持有' }}
             </el-button>
             <el-button link type="danger" size="small" @click="removeFromPool(row)">移出</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <!-- 资金监控：有资金进入→可关注；拉高派发/折价出货→减仓关注 -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <span class="font-bold">
+            资金监控
+            <el-tag size="small" type="info" class="ml-2">60 秒轮询</el-tag>
+            <span class="text-xs text-gray-400 ml-2">
+              主动买占比 · 折溢价 · 量比 · 主力净额｜资金分 = 加权合成
+            </span>
+          </span>
+          <div class="flex items-center gap-2">
+            <el-radio-group v-model="fundScope" size="small" @change="loadFund">
+              <el-radio-button value="pool">池内</el-radio-button>
+              <el-radio-button value="global">全市场</el-radio-button>
+            </el-radio-group>
+            <el-button size="small" :loading="fundLoading" @click="loadFund">刷新</el-button>
+            <span class="text-xs text-gray-400">{{ fundTime }}</span>
+          </div>
+        </div>
+      </template>
+      <div v-if="!fundItems.length" class="text-gray-400 text-sm">
+        暂无资金数据——交易时段每 60 秒自动扫描；盘后显示最近一次收盘快照
+      </div>
+      <el-table v-else :data="fundItems" size="small" stripe :loading="fundLoading">
+        <el-table-column label="标的" min-width="150">
+          <template #default="{ row }">
+            <span class="font-medium">{{ row.name }}</span>
+            <span class="text-gray-400 text-xs ml-1">{{ row.code }}</span>
+            <el-tag v-if="row.in_position" type="danger" size="small" class="ml-1">持</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="现价" width="80" align="center">
+          <template #default="{ row }">{{ row.price }}</template>
+        </el-table-column>
+        <el-table-column label="涨跌" width="80" align="center">
+          <template #default="{ row }">
+            <span :style="{ color: retColor(row.pct) }">{{ fmtRet(row.pct) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="资金分" width="112" align="center">
+          <template #default="{ row }">
+            <el-tag :type="scoreType(row.score)" size="small">{{ row.score }}</el-tag>
+            <span class="text-xs text-gray-400 ml-1 whitespace-nowrap">{{ row.grade_label }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="主力净额" width="96" align="center">
+          <template #default="{ row }">
+            <span v-if="row.net_in_yi !== null && row.net_in_yi !== undefined"
+                  :style="{ color: retColor(row.net_in_yi) }">
+              {{ row.net_in_yi > 0 ? '+' : '' }}{{ row.net_in_yi.toFixed(2) }}亿
+            </span>
+            <span v-else class="text-gray-400">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="主动买" width="78" align="center">
+          <template #default="{ row }">
+            <span v-if="row.abr" :style="{ color: row.abr >= 0.5 ? '#c62828' : '#2e7d32' }">
+              {{ (row.abr * 100).toFixed(1) }}%
+            </span>
+            <span v-else class="text-gray-400">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="溢价" width="78" align="center">
+          <template #default="{ row }">
+            <span v-if="row.premium !== null && row.premium !== undefined"
+                  :style="{ color: row.premium >= 0 ? '#c62828' : '#2e7d32' }">
+              {{ row.premium > 0 ? '+' : '' }}{{ row.premium.toFixed(2) }}%
+            </span>
+            <span v-else class="text-gray-400">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="量比" width="70" align="center">
+          <template #default="{ row }">{{ row.vr ?? '--' }}</template>
+        </el-table-column>
+        <el-table-column label="信号" min-width="190">
+          <template #default="{ row }">
+            <el-tag :type="actTag(row.action)" size="small" class="mr-1">{{ actLabel(row.action) }}</el-tag>
+            <el-tag v-for="t in row.tags" :key="t" size="small" type="info" class="mr-1">{{ t }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="fundScope === 'global'" label="操作" width="80" align="center">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="fundAdd(row as EtfFundItem)">加池</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="text-xs text-gray-400 mt-2 leading-relaxed">
+        口径：主力净额＝东财大单口径，不可用时降级为腾讯「主动买−主动卖」代理（封板时会反号，已单独标注）；
+        主动买＝外盘/(外盘+内盘)；溢价＝场内价/IOPV−1，|溢价|&gt;3% 视为净值未更新、不参与评分。
+        <b>封板标的只看次日竞价承接，不在板上追。</b>
+      </div>
+    </el-card>
+
+    <!-- 竞价资金（9:26 快照，收盘后回看当天竞价） -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <span class="font-bold">
+            竞价资金
+            <el-tag size="small" type="info" class="ml-2">9:26 自动推送</el-tag>
+            <span class="text-xs text-gray-400 ml-2">竞价量占昨量 · 高开幅度 · 折溢价</span>
+          </span>
+          <el-button size="small" @click="loadAuction">读取快照</el-button>
+        </div>
+      </template>
+      <div v-if="auctionNote" class="text-xs text-amber-600 mb-2">{{ auctionNote }}</div>
+      <div v-if="!auction.length" class="text-gray-400 text-sm">
+        暂无竞价快照——每日 9:26 自动生成并推送（ETF 为 T+1，竞价高开不等于当日买点）
+      </div>
+      <el-table v-else :data="auction" size="small" stripe>
+        <el-table-column label="标的" min-width="150">
+          <template #default="{ row }">
+            <span class="font-medium">{{ row.name }}</span>
+            <span class="text-gray-400 text-xs ml-1">{{ row.code }}</span>
+            <el-tag v-if="row.in_position" type="danger" size="small" class="ml-1">持</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="竞价涨幅" width="90" align="center">
+          <template #default="{ row }">
+            <span :style="{ color: retColor(row.gap) }">{{ fmtRet(row.gap) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="竞价量" width="110" align="center">
+          <template #default="{ row }">{{ row.auc_vol_wan }} 万份</template>
+        </el-table-column>
+        <el-table-column label="占昨量" width="86" align="center">
+          <template #default="{ row }">
+            <span v-if="row.share_ratio !== null">{{ row.share_ratio }}%</span>
+            <span v-else class="text-gray-400">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="分层" width="120" align="center">
+          <template #default="{ row }">
+            <el-tag :type="advTag(row.advice)" size="small">{{ row.layer }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="建议" width="84" align="center">
+          <template #default="{ row }">
+            <el-tag :type="advTag(row.advice)" size="small" effect="plain">{{ advLabel(row.advice) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="260">
+          <template #default="{ row }">
+            <span class="text-xs text-gray-500">{{ row.note }}</span>
           </template>
         </el-table-column>
       </el-table>
