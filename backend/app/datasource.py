@@ -67,11 +67,20 @@ class TTLCache:
     因此对失败结果做短时缓存（circuit breaker），并对外暴露状态。
     """
 
+    # 键基数上限：按代码集合缓存的接口（如 etf_flow_xxx）长时间运行会不断产生新键。
     def __init__(self) -> None:
         self._store: dict[str, tuple[float, Any]] = {}
         self._failures: dict[str, tuple[float, str]] = {}
         self._failure_ttl = 120  # 失败后 2 分钟内不再重试同一接口
+        self._max_keys = 300
         self._locks: dict[str, bool] = {}
+
+    def _evict(self) -> None:
+        """超出键上限时按写入时间淘汰最旧的 1/4，避免长跑进程内存单调增长。"""
+        if len(self._store) <= self._max_keys:
+            return
+        for k, _ in sorted(self._store.items(), key=lambda kv: kv[1][0])[: max(1, len(self._store) // 4)]:
+            self._store.pop(k, None)
 
     def get_or_fetch(self, key: str, ttl: int, fetcher: Callable[[], Any]) -> Any:
         now = time.time()
@@ -90,6 +99,7 @@ class TTLCache:
         else:
             self._failures.pop(key, None)
             self._store[key] = (now, value)
+            self._evict()
         return value
 
     def peek(self, key: str) -> Any | None:
@@ -1445,9 +1455,11 @@ def etf_universe() -> list[dict[str, Any]]:
     return cache.get_or_fetch("etf_universe", 600, fetch) or []
 
 
-# 货币/债券/理财类 ETF 不是"资金进攻"标的，进资金榜只会占名额（成交额天然巨大）
+# 货币/债券/理财类 ETF 不是"资金进攻"标的，进资金榜只会占名额（成交额天然巨大）。
+# 注意"债"要单列：债类命名太杂（国债/政金债/信用债/科创债/公司债/可转债…），
+# 只列举具体品种必漏——2026-11-30 实测 551030 科创债ETF 就以"强流入 9.22 亿"挤进资金榜前 6。
 _ETF_CASH_WORDS = ("货币", "短融", "日利", "现金", "国债", "政金债", "地方债", "信用债",
-                   "理财", "添利", "保证金", "活期")
+                   "理财", "添利", "保证金", "活期", "债")
 
 
 def etf_flow_snapshot(top: int = 400) -> dict[str, dict[str, Any]]:
@@ -1558,6 +1570,228 @@ def etf_fund_map(pages: int = 4, ttl: int = 90) -> dict[str, dict[str, Any]]:
         return out or None
 
     return cache.get_or_fetch(f"etf_fund_{pages}", ttl, fetch) or {}
+
+
+# ------------------- 真实大单资金流（新浪 / 东财数据中心） -------------------
+#
+# 2026-11-30 实测：本机东财 push2（f62 主力净流入）在网络层不通，但另有两条链路完全可用，
+# 且口径比"外盘−内盘"正规得多：
+#
+# 1) 新浪 MoneyFlow.ssi_ssfx_flzjtj（逐只）→ 超大单/大单/中单/小单四档买卖额。
+#    净额 = Σ(r*_in − r*_out)，与接口自带 netamount 严格对平
+#    （实测 600000/512480/588000/515880/510300 五只全部吻合到分）。
+#    对 ETF 同样有效；主力净额 = 超大单净 + 大单净，口径≈东财 f62。
+#
+# 2) 东财 datacenter-web RPT_DMSK_TS_STOCKNEW（报表）→ 全市场 5207 只个股，
+#    PRIME_INFLOW 已经是净额（= 超大单净 + 大单净，实测 002532 三者对平），
+#    另带 PRIME_COST_20DAYS/60DAYS（主力 20/60 日成本）、ORG_PARTICIPATE（机构参与度）。
+#    注意：只覆盖个股，不含 ETF；pageSize 上限 500。
+#
+# 为什么必须换掉代理口径：512480 涨停日，腾讯"外盘−内盘"算出 −0.22 亿（卖出），
+# 真实主力是 +2.78 亿（+12.2% 净占比）——封板时成交全是被卖单砸出来的，代理口径连符号都反。
+
+_SINA_FLOW_URL = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/"
+                  "json_v2.php/MoneyFlow.ssi_ssfx_flzjtj?daima=")
+_EM_DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+_EM_DC_UA = {
+    "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Referer": "https://data.eastmoney.com/",
+}
+_SINA_UA = {
+    "User-Agent": _EM_DC_UA["User-Agent"],
+    "Referer": "https://finance.sina.com.cn/",
+}
+
+
+def _sina_symbol(code: str) -> str:
+    """6 位代码 → 新浪 daima 前缀（与腾讯一致：5/6/9 → sh，其余 → sz）。"""
+    c = str(code).strip().zfill(6)
+    return ("sh" if c.startswith(("5", "6", "9")) else "sz") + c
+
+
+def etf_flow_map(codes: list[str] | set[str] | None = None, ttl: int = 60,
+                 workers: int = 8) -> dict[str, dict[str, Any]]:
+    """真实大单资金流（新浪四档口径），对 ETF 与个股都有效。
+
+    新浪这个接口只接受单只代码（传逗号只返回第一只，实测确认），
+    所以按码并发请求：9 只并发实测 0.31 秒，60 只约 1.5 秒。
+
+    返回字段（金额单位：元）：
+      super_net  超大单净额（r0_in − r0_out）
+      big_net    大单净额（r1_in − r1_out）
+      prime_net  主力净额 = super_net + big_net（≈东财 f62）
+      retail_net 散户净额（中单 + 小单）
+      amount     四档成交额合计（≈当日成交额，用于算净占比）
+      super_in/super_out/big_in/big_out 明细
+    """
+    if not codes:
+        return {}
+    want = sorted({str(c).strip().zfill(6) for c in codes if str(c).strip()})
+    if not want:
+        return {}
+    key = f"etf_flow_{len(want)}_{abs(hash(tuple(want))) % (10 ** 10)}"
+
+    def fetch() -> dict[str, dict[str, Any]] | None:
+        try:
+            import requests
+            from concurrent.futures import ThreadPoolExecutor
+        except Exception:  # noqa: BLE001
+            return None
+
+        def one(code: str) -> tuple[str, dict[str, Any] | None]:
+            try:
+                r = requests.get(_SINA_FLOW_URL + _sina_symbol(code),
+                                 headers=_SINA_UA, timeout=8, proxies={"http": None, "https": None})
+                d = r.json()
+                if not isinstance(d, dict):
+                    return code, None
+
+                def g(k: str) -> float:
+                    try:
+                        return float(d.get(k) or 0)
+                    except Exception:  # noqa: BLE001
+                        return 0.0
+                si, so = g("r0_in"), g("r0_out")
+                bi, bo = g("r1_in"), g("r1_out")
+                mi, mo = g("r2_in"), g("r2_out")
+                li, lo = g("r3_in"), g("r3_out")
+                super_net, big_net = si - so, bi - bo
+                return code, {
+                    "code": code, "name": str(d.get("name") or code),
+                    "price": g("trade") or None,
+                    "volume": g("volume"),
+                    "super_in": si, "super_out": so, "super_net": super_net,
+                    "big_in": bi, "big_out": bo, "big_net": big_net,
+                    "prime_net": super_net + big_net,
+                    "retail_net": (mi - mo) + (li - lo),
+                    "amount": g("r0") + g("r1") + g("r2") + g("r3"),
+                    "source": "sina",
+                }
+            except Exception:  # noqa: BLE001
+                return code, None
+
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(want)))) as ex:
+                for code, row in ex.map(one, want):
+                    if row and row.get("amount"):
+                        out[code] = row
+        except Exception as exc:  # noqa: BLE001
+            print(f"[datasource] etf_flow_map 失败: {str(exc)[:60]}")
+            return None
+        # 全失败返回 None 触发熔断；部分成功照常返回（冷门标的可能没有资金流数据）
+        return out or None
+
+    return cache.get_or_fetch(key, ttl, fetch) or {}
+
+
+def stock_flow_map(codes: list[str] | set[str] | None = None,
+                   ttl: int = 120) -> dict[str, dict[str, Any]]:
+    """个股主力资金（东财数据中心 RPT_DMSK_TS_STOCKNEW），含主力成本线。
+
+    codes 给定时用 filter 精确查（每 100 只一次请求，实测 3 只 0.16 秒）；
+    不给则分页拉全市场（500/页 × 11 页 ≈ 2.9 秒，走 120 秒缓存）。
+
+    字段口径（实测 002532 天山铝业）：
+      PRIME_INFLOW      主力净额**已经是净额**：超大单净 −0.92 亿 + 大单净 −0.22 亿 = −1.14 亿 ✓
+      SUPERDEAL_INFLOW/OUTFLOW、BIGDEAL_INFLOW/OUTFLOW  分档买卖额
+      PRIME_COST        当日主力成本价
+      PRIME_COST_20DAYS / PRIME_COST_60DAYS  主力 20/60 日成本 → 可算主力浮盈浮亏
+      ORG_PARTICIPATE   机构参与度（0~1）
+      RATIO / RATIO_3DAYS / RATIO_50DAYS  主力占比（当日/3日/50日）
+      TOTALSCORE / RANK / RANK_UP / FOCUS  东财综合评分与排名
+    只覆盖个股（不含 ETF）。
+    """
+    want = sorted({str(c).strip().zfill(6) for c in (codes or []) if str(c).strip()})
+    key = ("stock_flow_all" if not want
+           else f"stock_flow_{len(want)}_{abs(hash(tuple(want))) % (10 ** 10)}")
+
+    def _row(x: dict[str, Any]) -> dict[str, Any] | None:
+        code = str(x.get("SECURITY_CODE") or "").zfill(6)
+        if len(code) != 6 or not code.isdigit():
+            return None
+
+        def n(k: str) -> float | None:
+            v = x.get(k)
+            return float(v) if isinstance(v, (int, float)) else None
+        close = n("CLOSE_PRICE")
+        prime = n("PRIME_INFLOW")
+        if close is None or prime is None:
+            return None
+        c20, c60 = n("PRIME_COST_20DAYS"), n("PRIME_COST_60DAYS")
+        return {
+            "code": code, "name": str(x.get("SECURITY_NAME_ABBR") or code),
+            "close": close, "pct": n("CHANGE_RATE"), "turnover": n("TURNOVERRATE"),
+            "prime_net": prime,
+            "super_net": (n("SUPERDEAL_INFLOW") or 0) - (n("SUPERDEAL_OUTFLOW") or 0),
+            "big_net": (n("BIGDEAL_INFLOW") or 0) - (n("BIGDEAL_OUTFLOW") or 0),
+            "prime_cost": round(n("PRIME_COST"), 4) if n("PRIME_COST") else None,
+            "cost20": round(c20, 4) if c20 else None,
+            "cost60": round(c60, 4) if c60 else None,
+            # 现价相对主力成本：正=主力浮盈、负=主力被套（这才是"派发/护盘"的分水岭）
+            "cost20_gap": round((close / c20 - 1) * 100, 2) if c20 else None,
+            "cost60_gap": round((close / c60 - 1) * 100, 2) if c60 else None,
+            "org_part": n("ORG_PARTICIPATE"),
+            "ratio": n("RATIO"), "ratio3": n("RATIO_3DAYS"), "ratio50": n("RATIO_50DAYS"),
+            "score": n("TOTALSCORE"), "rank": n("RANK"), "rank_up": n("RANK_UP"),
+            "focus": n("FOCUS"), "pe": n("PE_DYNAMIC"),
+            "date": str(x.get("TRADE_DATE") or "")[:10],
+            "source": "eastmoney_dc",
+        }
+
+    def fetch() -> dict[str, dict[str, Any]] | None:
+        try:
+            import requests
+        except Exception:  # noqa: BLE001
+            return None
+        cols = ("SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,"
+                "TURNOVERRATE,PRIME_INFLOW,SUPERDEAL_INFLOW,SUPERDEAL_OUTFLOW,"
+                "BIGDEAL_INFLOW,BIGDEAL_OUTFLOW,PRIME_COST,PRIME_COST_20DAYS,"
+                "PRIME_COST_60DAYS,ORG_PARTICIPATE,RATIO,RATIO_3DAYS,RATIO_50DAYS,"
+                "TOTALSCORE,RANK,RANK_UP,FOCUS,PE_DYNAMIC")
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            if want:
+                # 精确过滤：每批 100 只（filter 表达式过长会超 URL 长度）
+                for i in range(0, len(want), 100):
+                    batch = want[i:i + 100]
+                    expr = ",".join(f'"{c}"' for c in batch)
+                    r = requests.get(_EM_DC_URL, params={
+                        "reportName": "RPT_DMSK_TS_STOCKNEW", "columns": cols,
+                        "pageSize": 200, "pageNumber": 1,
+                        "filter": f"(SECURITY_CODE in ({expr}))",
+                    }, headers=_EM_DC_UA, timeout=15, proxies={"http": None, "https": None})
+                    rows = ((r.json().get("result") or {}).get("data")) or []
+                    for x in rows:
+                        row = _row(x)
+                        if row:
+                            out[row["code"]] = row
+            else:
+                page = 1
+                while page <= 20:
+                    r = requests.get(_EM_DC_URL, params={
+                        "reportName": "RPT_DMSK_TS_STOCKNEW", "columns": cols,
+                        "pageSize": 500, "pageNumber": page,
+                        "sortColumns": "SECURITY_CODE", "sortTypes": "1",
+                    }, headers=_EM_DC_UA, timeout=20, proxies={"http": None, "https": None})
+                    res = r.json().get("result") or {}
+                    rows = res.get("data") or []
+                    if not rows:
+                        break
+                    for x in rows:
+                        row = _row(x)
+                        if row:
+                            out[row["code"]] = row
+                    if len(out) >= int(res.get("count") or 0):
+                        break
+                    page += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"[datasource] stock_flow_map 失败: {str(exc)[:60]}")
+            return out or None
+        return out or None
+
+    return cache.get_or_fetch(key, ttl, fetch) or {}
 
 
 def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, Any]]:

@@ -28,6 +28,13 @@ import pandas as pd  # noqa: E402
 
 from app import datasource as ds, etfwatch  # noqa: E402
 
+# 本套用例写于"东财 f62 / 腾讯代理"两档口径时代，验证的是**降级路径**。
+# v2.0.3 起 fund_profile 会优先取新浪四档大单（真实大单口径，见
+# test_regression_20261130_flowapi.py），若不在这里打桩，用例会联网拉到真实
+# 新浪数据并覆盖掉桩好的东财值，导致"东财口径"用例全部失效。
+# 统一打桩为"新浪源不可用"，既保持用例语义，也顺带成为降级链路的回归保障。
+ds.etf_flow_map = lambda *a, **k: {}  # type: ignore[assignment]
+
 PASS = 0
 FAIL = 0
 

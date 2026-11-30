@@ -309,19 +309,33 @@ onMounted(() => {
             <span class="text-xs text-gray-400 ml-1 whitespace-nowrap">{{ row.grade_label }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="主力净额" width="96" align="center">
+        <el-table-column label="主力净额" width="100" align="center">
           <template #default="{ row }">
-            <span v-if="row.net_in_yi !== null && row.net_in_yi !== undefined"
-                  :style="{ color: retColor(row.net_in_yi) }">
+            <div v-if="row.net_in_yi !== null && row.net_in_yi !== undefined"
+                 :style="{ color: retColor(row.net_in_yi) }">
               {{ row.net_in_yi > 0 ? '+' : '' }}{{ row.net_in_yi.toFixed(2) }}亿
+            </div>
+            <div v-else class="text-gray-400">--</div>
+            <div v-if="row.net_ratio !== null && row.net_ratio !== undefined"
+                 class="text-xs" :style="{ color: retColor(row.net_ratio) }">
+              占{{ row.net_ratio > 0 ? '+' : '' }}{{ row.net_ratio }}%
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="超大单" width="88" align="center">
+          <template #default="{ row }">
+            <span v-if="row.super_net_yi !== null && row.super_net_yi !== undefined"
+                  :style="{ color: retColor(row.super_net_yi) }">
+              {{ row.super_net_yi > 0 ? '+' : '' }}{{ row.super_net_yi.toFixed(2) }}
             </span>
             <span v-else class="text-gray-400">--</span>
           </template>
         </el-table-column>
-        <el-table-column label="主动买" width="78" align="center">
+        <el-table-column label="大单" width="88" align="center">
           <template #default="{ row }">
-            <span v-if="row.abr" :style="{ color: row.abr >= 0.5 ? '#c62828' : '#2e7d32' }">
-              {{ (row.abr * 100).toFixed(1) }}%
+            <span v-if="row.big_net_yi !== null && row.big_net_yi !== undefined"
+                  :style="{ color: retColor(row.big_net_yi) }">
+              {{ row.big_net_yi > 0 ? '+' : '' }}{{ row.big_net_yi.toFixed(2) }}
             </span>
             <span v-else class="text-gray-400">--</span>
           </template>
@@ -351,8 +365,10 @@ onMounted(() => {
         </el-table-column>
       </el-table>
       <div class="text-xs text-gray-400 mt-2 leading-relaxed">
-        口径：主力净额＝东财大单口径，不可用时降级为腾讯「主动买−主动卖」代理（封板时会反号，已单独标注）；
-        主动买＝外盘/(外盘+内盘)；溢价＝场内价/IOPV−1，|溢价|&gt;3% 视为净值未更新、不参与评分。
+        口径：主力净额＝<b>新浪四档大单口径</b>（超大单净＋大单净），净占比＝主力净额/成交额；
+        该源不可用时降级为东财 f62，再降级为腾讯「主动买−主动卖」代理——代理不区分单笔大小、
+        封板时会反号（实测 512480 涨停日 代理 −0.22 亿 vs 真实 +2.78 亿），故代理口径不下「派发/吸筹」结论。
+        溢价＝场内价/IOPV−1，|溢价|&gt;3% 视为净值未更新、不参与评分。
         <b>封板标的只看次日竞价承接，不在板上追。</b>
       </div>
     </el-card>

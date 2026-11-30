@@ -2,13 +2,15 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Timer } from '@element-plus/icons-vue'
-import { monitorApi, type SellSignal } from '@/api/monitor'
+import { monitorApi, type SellSignal, type StockFlowItem } from '@/api/monitor'
 
 defineOptions({ name: 'SellRiskControl' })
 
 const signals = ref<SellSignal[]>([])
 const status = ref<any>({})
 const holdings = ref<any[]>([])
+/** 按代码索引的主力资金画像（给卖出信号补"是谁在卖"的佐证） */
+const flowMap = ref<Record<string, StockFlowItem>>({})
 const plans = ref<any[]>([])
 const rules = ref<any>({
   enabled: true, volume_surge_ratio: 5, ma20_buffer: 0.01,
@@ -35,7 +37,52 @@ async function loadData() {
     holdings.value = holdRes?.rows || []
     plans.value = (planRes?.plans || []).filter((x: any) => x.success !== false)
     if (cfgRes?.sell) rules.value = { ...rules.value, ...cfgRes.sell }
+    await loadFlow()
   } catch { /* 请求层已提示 */ }
+}
+
+/** 给卖出信号批量补主力资金（1 次 filter 请求，失败不影响主流程） */
+async function loadFlow() {
+  const codes = Array.from(new Set(signals.value.map(s => s.code).filter(Boolean)))
+  if (!codes.length) { flowMap.value = {}; return }
+  try {
+    const r = await monitorApi.stockFlow('codes', { codes })
+    flowMap.value = Object.fromEntries((r.items || []).map(x => [x.code, x]))
+  } catch { flowMap.value = {} }
+}
+
+const fmtYi = (v?: number | null) =>
+  v === null || v === undefined ? '--' : `${v > 0 ? '+' : ''}${v.toFixed(2)}亿`
+
+/** 主力净额（亿） */
+const flowNet = (code: string) => {
+  const f = flowMap.value[code]
+  return f ? fmtYi(f.prime_net_yi) : '--'
+}
+const flowNetColor = (code: string) => {
+  const f = flowMap.value[code]
+  return f ? changeColor(f.prime_net_yi) : '#999'
+}
+/** 四象限短名（表格窄，放全称会换行） */
+const QUAD_SHORT: Record<string, string> = {
+  获利派发: '派发', 加仓推升: '加仓', 护盘吸筹: '护盘', 割肉出逃: '出逃',
+  成本承接: '承接', 成本失守: '失守', 高位整理: '整理', 低位僵持: '僵持', 成本附近: '中性'
+}
+/** 现价相对主力 20 日成本：浮盈=主力有兑现空间，被套=主力在扛 */
+const flowCost = (code: string) => {
+  const f = flowMap.value[code]
+  if (!f) return ''
+  const q = QUAD_SHORT[f.quadrant] || ''
+  const hasGap = f.cost20_gap !== null && f.cost20_gap !== undefined
+  if (!hasGap) return q
+  const gap = f.cost20_gap as number
+  return `主力${gap > 0 ? '浮盈' : '被套'}${Math.abs(gap).toFixed(1)}%${q ? `·${q}` : ''}`
+}
+const flowCostColor = (code: string) => {
+  const f = flowMap.value[code]
+  if (!f) return '#999'
+  if (f.cost20_gap !== null && f.cost20_gap !== undefined) return changeColor(f.cost20_gap)
+  return f.action === 'sell_watch' ? '#2e7d32' : f.action === 'buy_watch' ? '#c62828' : '#999'
 }
 
 async function saveRules() {
@@ -216,12 +263,24 @@ onMounted(loadData)
           <template #default="{ row }"><span :style="{ color: changeColor(row.change_pct) }">{{ row.change_pct }}%</span></template>
         </ElTableColumn>
         <ElTableColumn label="量比" width="75" align="right" prop="volume_ratio" />
-        <ElTableColumn label="触发依据" min-width="360">
+        <ElTableColumn label="主力资金" width="140" align="right">
+          <template #default="{ row }">
+            <div :style="{ color: flowNetColor(row.code) }">{{ flowNet(row.code) }}</div>
+            <div v-if="flowCost(row.code)" class="text-xs" :style="{ color: flowCostColor(row.code) }">
+              {{ flowCost(row.code) }}
+            </div>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="触发依据" min-width="240">
           <template #default="{ row }"><span class="text-xs">{{ (row.reasons || []).join(' · ') }}</span></template>
         </ElTableColumn>
       </ElTable>
       <p class="text-xs text-gray-400 mt-3">
         预警为盘中触碰或量能异常，确认按尾盘近收盘价与连续2日口径；是否执行请自行判断，系统不做自动交易。
+        <br />
+        「主力资金」为东财真实大单口径（超大单净＋大单净），「主力浮盈/被套」＝现价相对主力 20 日成本。
+        同一个流出方向，主力浮盈时是<b>兑现</b>、被套时是<b>割肉</b>，含义完全不同 ——
+        这是佐证维度，不构成买卖点。
       </p>
     </ElCard>
   </div>

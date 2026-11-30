@@ -27,7 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from . import (
-    analyzer, auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, tdxwatch, wzqwatch,
+    analyzer, auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, mainwave, monitor, market_scan, patternwatch, replay, signalstore, stockflow, tdxwatch, wzqwatch,
     notifications, notifier as notifier_mod, scheduler, sellwatch, version as version_mod, yesterday,
 )
 from .config import AppConfig, load_config, save_config, update_config
@@ -891,6 +891,24 @@ def etf_fund(scope: str = "pool", top: int = 20) -> dict[str, Any]:
     scope=global：全市场资金榜（成交额前 400 只按资金分排序，前 top 只补折溢价）。
     """
     return ok(etfwatch.fund_scan(scope if scope in ("pool", "global") else "pool", top))
+
+
+@app.get("/api/stock/flow")
+def stock_flow(scope: str = "pool", top: int = 30, codes: str = "") -> dict[str, Any]:
+    """个股主力资金（东财真实大单口径）+ 主力 20/60 日成本线。
+
+    scope=pool     标的池（cfg.watchlist）
+    scope=holdings 当前持仓
+    scope=codes    自定义代码，逗号分隔（供前端给信号列表批量补资金列）
+    scope=global   全市场主力净流入榜（分页 11 次约 3 秒，120 秒缓存）
+
+    注意：这一层是**观察维度，不是买卖点**——东财只提供当日快照，历史主力成本
+    拿不到，所以无法回测（详见 stockflow 模块头部说明）。
+    """
+    if scope == "codes":
+        lst = [c.strip() for c in codes.replace("，", ",").replace(" ", ",").split(",") if c.strip()]
+        return ok(stockflow.scan_codes(lst, scope="codes"))
+    return ok(stockflow.scan(scope if scope in ("pool", "holdings", "global") else "pool", top))
 
 
 @app.get("/api/etf/auction")

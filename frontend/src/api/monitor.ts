@@ -248,10 +248,18 @@ export interface EtfFundItem {
   price: number
   pct: number
   vr?: number | null
-  /** 主力净流入(亿)：东财大单口径不可用时为腾讯"主动买−主动卖"代理 */
+  /** 主力净流入(亿)：新浪四档大单口径优先，不可用时降级东财 f62 / 腾讯代理 */
   net_in_yi?: number | null
-  /** 主力净占比(%) */
+  /** 主力净占比(%) = 主力净额/成交额 */
   net_ratio?: number | null
+  /** 超大单净额(亿)：仅新浪四档口径有值 */
+  super_net_yi?: number | null
+  /** 大单净额(亿)：仅新浪四档口径有值 */
+  big_net_yi?: number | null
+  /** 散户净额(亿) = 中单+小单 */
+  retail_net_yi?: number | null
+  /** 新浪四档口径的成交额(亿) */
+  flow_amt_yi?: number | null
   /** 主动买占比 = 外盘/(外盘+内盘) */
   abr?: number | null
   /** 折溢价率(%) = 场内价/IOPV − 1 */
@@ -266,6 +274,41 @@ export interface EtfFundItem {
   action: 'buy_watch' | 'sell_watch' | 'hold'
   source?: string
   in_position?: boolean
+}
+
+/**
+ * 个股主力资金画像（东财数据中心真实大单口径）。
+ *
+ * quadrant 由「主力 20 日成本位置 × 当日资金方向」合成：
+ *   获利派发（浮盈且流出）／加仓推升（浮盈且流入）／护盘吸筹（被套且流入）／割肉出逃（被套且流出）。
+ * 这是观察维度，不是买卖点——东财只给当日快照，无法回测。
+ */
+export interface StockFlowItem {
+  code: string
+  name: string
+  close?: number | null
+  pct?: number | null
+  amount_yi?: number | null
+  /** 主力净流入(亿)：超大单净 + 大单净 */
+  prime_net_yi: number
+  /** 主力净占比(%) = 主力净额/成交额 */
+  prime_ratio?: number | null
+  super_net_yi?: number
+  big_net_yi?: number
+  /** 主力 20 日成本价 */
+  cost20?: number | null
+  cost60?: number | null
+  /** 现价相对主力 20 日成本(%)：正=主力浮盈，负=主力被套 */
+  cost20_gap?: number | null
+  cost60_gap?: number | null
+  /** 机构参与度(%) */
+  org_part?: number | null
+  score?: number | null
+  rank?: number | null
+  quadrant: string
+  action: 'buy_watch' | 'sell_watch' | 'hold'
+  tags: string[]
+  source?: string
 }
 
 /** ETF 竞价资金（9:26 快照，收盘后可回看） */
@@ -474,5 +517,11 @@ export const monitorApi = {
   etfAuction: () =>
     request.get<{ window_ok: boolean; items: EtfAuctionItem[]; note?: string; time?: string }>({
       url: '/api/etf/auction'
+    }),
+  /** 个股主力资金（东财真实大单口径 + 主力 20/60 日成本线） */
+  stockFlow: (scope: 'pool' | 'holdings' | 'global' | 'codes' = 'pool', opts: { top?: number; codes?: string[] } = {}) =>
+    request.get<{ scope: string; n: number; items: StockFlowItem[]; time: string }>({
+      url: '/api/stock/flow',
+      params: { scope, top: opts.top ?? 30, codes: (opts.codes || []).join(',') }
     })
 }

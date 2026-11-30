@@ -615,29 +615,46 @@ def _grade(score: float) -> tuple[str, str]:
 
 
 def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
-                 fund: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                 fund: dict[str, Any] | None = None,
+                 flow: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """单只 ETF 的资金画像：主力净流入 + 量能 + 折溢价 + 主动买卖，合成 0~100 资金分。
 
-    取数优先级：
-      1) 东财 clist（主力净流入口径最正，覆盖成交额前 400 只）；
-      2) 不在前 400 或东财限流 → 腾讯内外盘估算"净主动买入"，标记 proxy，
-         同时用腾讯的量比/涨幅补位（冷门 ETF 也能出分，不会静默）。
+    取数优先级（**只有前两档是真实大单口径，才允许下"派发/吸筹"结论**）：
+      1) sina      —— 新浪四档口径（超大单+大单净额）。本机唯一稳定可用的大单源，
+                      且对 ETF 有效：512480 涨停日 +2.78 亿（+12.2%），与腾讯代理的
+                      −0.22 亿符号完全相反——封板时成交都是被卖单砸出来的，代理口径必错。
+      2) eastmoney —— 东财 clist f62（若哪天 push2 网络恢复自动启用）。
+      3) proxy     —— 腾讯内外盘估算"净主动买入"，只出分数、不下背离结论。
     折溢价只在 |premium| ≤ 3% 时参与评分（超出视为 IOPV 未更新；封板时同样失真）。
 
-    micro/fund 可由调用方批量预取后传入——池内 9 只若逐只取数会变成 9 次腾讯请求，
-    批量后整轮只要 1 次腾讯 + 1 次东财（后者还有 90 秒缓存）。
+    micro/fund/flow 可由调用方批量预取后传入——池内 9 只若逐只取数会变成 9 次请求，
+    批量后整轮只要 1 次腾讯（微观）+ 1 批新浪（资金流，并发 0.3 秒）。
     """
     fm = fund if fund is not None else (_fund_map().get(code) or {})
     mi = micro if micro is not None else (ds.etf_micro_map([code]).get(code) or {})
-    if not fm and not mi:
+    fl = flow if flow is not None else (ds.etf_flow_map([code]).get(code) or {})
+    if not fm and not mi and not fl:
         return None
-    price = mi.get("price") or fm.get("price")
+    price = mi.get("price") or fl.get("price") or fm.get("price")
     if not price:
         return None
     pct = mi.get("pct") if mi.get("pct") is not None else fm.get("pct")
     vr = mi.get("vr") if mi.get("vr") is not None else fm.get("vr")
-    net_in, net_ratio, source = fm.get("net_in"), fm.get("net_ratio"), "eastmoney"
-    if net_in is None and mi.get("out_vol") is not None and mi.get("in_vol") is not None:
+    # 分档净额（仅新浪口径有）
+    super_net = big_net = retail_net = None
+    net_in: float | None = None
+    net_ratio: float | None = None
+    source = "tencent_proxy"
+    if fl.get("prime_net") is not None and (fl.get("amount") or 0) > 0:
+        net_in = float(fl["prime_net"])
+        amt_f = float(fl["amount"])
+        net_ratio = net_in / amt_f * 100
+        super_net, big_net = float(fl.get("super_net") or 0), float(fl.get("big_net") or 0)
+        retail_net = float(fl.get("retail_net") or 0)
+        source = "sina"
+    elif fm.get("net_in") is not None:
+        net_in, net_ratio, source = fm.get("net_in"), fm.get("net_ratio"), "eastmoney"
+    elif mi.get("out_vol") is not None and mi.get("in_vol") is not None:
         # 腾讯代理：净主动买入额 =（外盘−内盘）× 手数 × 100 × 均价
         diff = float(mi["out_vol"]) - float(mi["in_vol"])
         avg = float(mi.get("avg_price") or price)
@@ -657,12 +674,13 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
     # 腾讯代理口径（东财限流时的兜底）只覆盖"主动买−主动卖"，不区分单笔大小，
     # 与东财大单口径差距大：512480 涨停日东财主力 +5.09 亿，腾讯代理算出 −0.22 亿
     # （封板时成交都是被卖单砸出来的）。所以代理口径的净额权重砍半，避免误报卖出。
-    net_w = 0.50 if source == "eastmoney" else 0.22
-    pct_w = 0.20 + (0.28 if source != "eastmoney" else 0.0)
+    real_flow = source in ("sina", "eastmoney")
+    net_w = 0.50 if real_flow else 0.22
+    pct_w = 0.20 if real_flow else 0.48
     if sealed:
         # 封板时涨幅已经饱和（+10% 恒等于满分），信息量转移到"净流入能不能封住"
         pct_w = 0.05
-        net_w = 0.65 if source == "eastmoney" else 0.35
+        net_w = 0.65 if real_flow else 0.35
     parts: list[tuple[float, float]] = []
     for w, s in ((net_w, _score_net(net_ratio)), (0.18, _score_vr(vr)), (pct_w, _score_pct(pct_v))):
         if s is not None:
@@ -686,10 +704,13 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
     nr = float(net_ratio or 0)
     if sealed:
         tags.append("封板中（ABR 失真，看次日承接）")
-    # 背离只在东财大单口径下成立；腾讯代理口径不区分单笔大小，
+    # 背离只在真实大单口径（新浪四档 / 东财 f62）下成立；腾讯代理口径不区分单笔大小，
     # 涨停日甚至会给出相反符号，所以代理数据只出分数、不下"派发/吸筹"结论。
+    # 另加成交额门槛：净占比的分母是成交额，成交 1500 万的标的流出 154 万就是 -10%，
+    # 噪声会被当成派发信号（实测 516190 传媒ETF 流出仅 0.01 亿却判"拉高派发"）。
+    amt_yi = float(fm.get("amount") or fl.get("amount") or mi.get("amount") or 0) / 1e8
     diverged = False
-    if source == "eastmoney":
+    if real_flow and amt_yi >= 0.3:
         if pct_v > 1.5 and nr < -3.0:
             tags.append("拉高派发")
             action = "sell_watch"
@@ -705,6 +726,10 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
             action = "sell_watch"
     if prem is not None and abs(float(prem)) > 3.0:
         tags.append(f"净值待更新（溢价{float(prem):+.1f}%）")
+    elif sealed:
+        # 封板时价格贴在涨停价、套利盘无法申赎，折溢价不反映真实买卖意愿
+        # （512480 涨停日显示 −2.03%，属正常现象，不能读成"折价出货"）
+        pass
     elif prem is not None and float(prem) >= 0.5:
         tags.append("溢价抢筹")
     elif prem is not None and float(prem) <= -0.8:
@@ -714,11 +739,17 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
         tags.append("买盘挂单占优")
 
     return {
-        "code": code, "name": name or mi.get("name") or fm.get("name") or code,
+        "code": code, "name": name or mi.get("name") or fl.get("name") or fm.get("name") or code,
         "price": round(float(price), 4), "pct": round(pct_v, 2),
         "vr": round(float(vr), 2) if vr is not None else None,
         "net_in_yi": round(float(net_in) / 1e8, 2) if net_in is not None else None,
         "net_ratio": round(nr, 2) if net_ratio is not None else None,
+        # 分档净额（仅新浪四档口径有值，用于区分"超大单在扫"还是"大单在接"）
+        "super_net_yi": round(super_net / 1e8, 2) if super_net is not None else None,
+        "big_net_yi": round(big_net / 1e8, 2) if big_net is not None else None,
+        "retail_net_yi": round(retail_net / 1e8, 2) if retail_net is not None else None,
+        "flow_amt_yi": (round(float(fl["amount"]) / 1e8, 2)
+                        if fl.get("amount") else None),
         "abr": round(float(abr), 3) if abr is not None else None,
         "premium": round(float(prem), 2) if prem is not None else None,
         "gap_to_avg": round(float(gap_avg), 2) if gap_avg is not None else None,
@@ -736,16 +767,19 @@ def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
     冷却：同一标的 5 分钟内不重复计入提醒（由 fund_alerts 负责去重）。
     """
     if scope == "global":
-        # 全市场：新浪列表（1743 只）取成交额前 top*15 只 + 腾讯微观，纯腾讯/新浪链路，
-        # 不依赖东财（本机东财 push2 在网络层不通，见 datasource.etf_universe 注释）。
+        # 全市场：新浪列表（1743 只）取成交额前 top*15 只 + 腾讯微观，
+        # 再对成交额靠前的候选补真实大单资金流（并发 12，约 2 秒）。
+        # 资金榜 Top20 必然落在高成交额里，所以只精算前 120 只，不必扫全市场。
         snap = ds.etf_flow_snapshot(top=max(200, top * 15))
+        cand = [(code, m) for code, m in snap.items()
+                if not m.get("is_cash") and (m.get("amount") or 0) >= 5e7]
+        cand.sort(key=lambda x: -(float(x[1].get("amount") or 0)))
+        cand = cand[:max(120, top * 6)]
+        flow_all = ds.etf_flow_map([c for c, _ in cand], workers=12)
         rows = []
-        for code, m in snap.items():
-            if m.get("is_cash"):                      # 货币/债券/理财 ETF 不进资金榜
-                continue
-            if (m.get("amount") or 0) < 5e7:          # 成交额 5000 万以下不进榜
-                continue
-            p = fund_profile(code, m.get("name", ""), micro=m, fund={})
+        for code, m in cand:
+            p = fund_profile(code, m.get("name", ""), micro=m, fund={},
+                             flow=flow_all.get(code) or {})
             if not p:
                 continue
             rows.append(p)
@@ -753,17 +787,21 @@ def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
         return {"scope": "global", "n": len(rows), "items": rows[:top],
                 "time": datetime.now().isoformat(timespec="seconds")}
 
-    # 池内（含手动持仓中的 ETF）——批量取数，整轮只 1 次腾讯 + 1 次东财（后者 90 秒缓存）
+    # 池内（含手动持仓中的 ETF）——批量取数：1 次腾讯微观 + 1 批新浪资金流（并发 0.3 秒）
     pool = _pool_codes()
     codes = [c for c, _ in pool]
     names = dict(pool)
     held = _held_codes()
     micro = ds.etf_micro_map(codes)
-    fm_all = _fund_map()
+    flow_all = ds.etf_flow_map(codes)
+    # 新浪口径已覆盖 80% 以上标的时就不再碰东财：本机 push2 不通，
+    # 每次尝试要白等 3 次重试（约 1.5 秒），对 60 秒轮询是纯损耗。
+    fm_all = {} if len(flow_all) >= max(1, int(len(codes) * 0.8)) else _fund_map()
     items = []
     for code in codes:
         p = fund_profile(code, names.get(code, ""),
-                         micro=micro.get(code) or {}, fund=fm_all.get(code) or {})
+                         micro=micro.get(code) or {}, fund=fm_all.get(code) or {},
+                         flow=flow_all.get(code) or {})
         if not p:
             continue
         p["in_position"] = code in held
@@ -816,10 +854,11 @@ def fund_alerts() -> dict[str, Any]:
                                "reason": f"已封板（{it['pct']:+.1f}%），{flow}——"
                                          f"次日看竞价承接，不在板上追"})
             continue
-        # 代理口径（腾讯内外盘）没有大单概念、且封板时会给出相反符号，
-        # 门槛从 72 提到 78，宁可漏报也不误报买入；但保留一条"主动买显著占优"的通道
-        # （ABR≥0.58 且分数≥70），否则代理口径下会长期静默。
-        thr = 72 if it.get("source") == "eastmoney" else 78
+        # 真实大单口径（新浪四档 / 东财 f62）门槛 72；
+        # 代理口径（腾讯内外盘）不区分单笔大小、封板时符号会反，门槛提到 78，
+        # 宁可漏报也不误报买入；但保留一条"主动买显著占优"的通道（ABR≥0.58 且分数≥70），
+        # 否则代理口径下会长期静默。
+        thr = 72 if it.get("source") in ("sina", "eastmoney") else 78
         strong_abr = (it.get("abr") is not None and float(it["abr"]) >= 0.58
                       and it["score"] >= 70)
         if "逆势吸筹" in it["tags"] and f"{code}:fund_buy" not in _FUND_ALERTED:
