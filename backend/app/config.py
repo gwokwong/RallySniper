@@ -506,7 +506,19 @@ class EtfConfig(BaseModel):
                                    description="ETF 盘中预警（每5分钟）：持仓标的盘中跌破中轨→卖出预警（当日可卖，高价值）；"
                                                "未持仓标的盘中触及突破位→买入预警（当日买入T+1次日起可卖）。"
                                                "预警≠确认——执行仍以 15:20 收盘复核为准（该口径已经回测验证）")
-    intraday_interval_minutes: int = Field(default=5, ge=1, le=30, description="盘中预警轮询间隔(分钟)")
+    intraday_interval_minutes: int = Field(default=1, ge=1, le=30, description="盘中预警轮询间隔(分钟，默认1分钟≈实时；每次轮询=1次腾讯批量请求，成本可忽略)")
+    trail_enabled: bool = Field(default=True,
+                                description="浮盈回撤兑现提醒：持仓ETF当日盘中高点浮盈≥5%后，自高点回落≥2%即推送兑现提醒"
+                                            "（冲高回落是板块ETF最常见的回吐形态）")
+    trail_profit_min: float = Field(default=5.0, ge=1.0, le=20.0, description="回撤提醒的浮盈门槛(%)：当日盘中高点较昨收涨幅达到此值")
+    trail_drawdown: float = Field(default=2.0, ge=0.5, le=10.0, description="回撤提醒的回落幅度(%)：自当日高点回落达此值")
+    rapid_enabled: bool = Field(default=True,
+                                description="盘中急跌预警：持仓ETF较昨收下跌≥rapid_drop_pct即推送（比破中轨更快触发，持仓者当日可卖）")
+    rapid_drop_pct: float = Field(default=4.0, ge=1.0, le=15.0, description="急跌预警跌幅门槛(%)：ETF单日-4%已属大幅波动")
+    spike_enabled: bool = Field(default=True,
+                                description="冲高兑现区提醒：持仓ETF较昨收上涨≥spike_pct即推送（兑现区口径：急拉后回落概率大，"
+                                            "2026-11-30 半导体ETF单日+10%场景即此）")
+    spike_pct: float = Field(default=6.0, ge=2.0, le=15.0, description="冲高兑现提醒涨幅门槛(%)")
     fund_enabled: bool = Field(default=True,
                                description="ETF 资金监控（60 秒级）：东财主力净流入 + 腾讯主动买卖/折溢价，"
                                            "出「资金流入→可买」「拉高派发/折价出货→减」提醒。"

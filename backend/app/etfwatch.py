@@ -1111,6 +1111,7 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
 
 _intraday_alerted: set[str] = set()
 _intraday_date: str | None = None
+_intraday_peak: dict[str, float] = {}   # code -> 当日盘中最高价（保护类预警的峰值锚点）
 
 
 def _warn_if_no_quote(pool: list[tuple[str, str]], spot: dict[str, dict[str, Any]],
@@ -1156,6 +1157,7 @@ def intraday_check() -> dict[str, Any]:
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
     if _intraday_date != today:
         _intraday_alerted.clear()
+        _intraday_peak.clear()
         _intraday_date = today
     spot = spot_map()  # 按码取数（腾讯优先），东财限流不再整段静默
     _warn_if_no_quote(_pool_codes(), spot, today)
@@ -1187,6 +1189,35 @@ def intraday_check() -> dict[str, Any]:
             continue  # 价格/中轨异常时跳过单只，不影响整池
         rec = state.get(code) or {}
         in_pos = bool(rec.get("in_position")) or code in _held_codes()
+        # ===== 持仓保护三预警：浮盈回撤兑现 / 冲高兑现区 / 盘中急跌（锚点=昨收）=====
+        if in_pos:
+            yclose = float(c.iloc[-1])
+            peak = max(_intraday_peak.get(code, live), live)
+            _intraday_peak[code] = peak
+            peak_pct = (peak / yclose - 1) * 100 if yclose > 0 else 0.0
+            dd = (peak - live) / peak * 100 if peak > 0 else 0.0
+            live_pct = (live / yclose - 1) * 100 if yclose > 0 else 0.0
+            if ec.trail_enabled and peak_pct >= ec.trail_profit_min and dd >= ec.trail_drawdown \
+                    and f"{code}:trail" not in _intraday_alerted:
+                _intraday_alerted.add(f"{code}:trail")
+                alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
+                               "kind": "🎯冲高回落·兑现提醒", "price": live, "line": round(peak, 3),
+                               "note": f"盘中高点{peak:.3f}（较昨收+{peak_pct:.1f}%）后回落{dd:.1f}%——"
+                                       f"板块ETF冲高回吐最常见形态，浮盈兑现窗口"})
+            elif ec.spike_enabled and live_pct >= ec.spike_pct \
+                    and f"{code}:spike" not in _intraday_alerted:
+                _intraday_alerted.add(f"{code}:spike")
+                alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
+                               "kind": "🔥冲高兑现区", "price": live, "line": round(yclose, 3),
+                               "note": f"较昨收急涨{live_pct:+.1f}%≥{ec.spike_pct:g}%——兑现区口径"
+                                       f"（急拉后回落概率大，持仓者可部分兑现）"})
+            elif ec.rapid_enabled and live_pct <= -float(ec.rapid_drop_pct) \
+                    and f"{code}:rapid" not in _intraday_alerted:
+                _intraday_alerted.add(f"{code}:rapid")
+                alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
+                               "kind": "⚡盘中急跌预警", "price": live, "line": round(yclose, 3),
+                               "note": f"较昨收{live_pct:+.1f}%（门槛-{ec.rapid_drop_pct:g}%）——持仓者当日可卖，"
+                                       f"跌破中轨{mid:.3f}则升级为卖出预警"})
         # ===== L1 两级提醒第二级（次日盘中）=====
         rec_lp = state.get(code) or {}
         lp = rec_lp.get("launch_pending") or {}

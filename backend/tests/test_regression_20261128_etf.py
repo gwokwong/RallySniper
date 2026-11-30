@@ -231,8 +231,8 @@ try:
         check("refresh 15:12 / scan 15:20", ec.refresh_time == "15:12" and ec.scan_time == "15:20")
         check("safe_asset 默认 cash", ec.safe_asset == "cash")
         check("freeze_note_enabled 默认 True", ec.freeze_note_enabled is True)
-        check("intraday_enabled 默认 True / 间隔5分钟", ec.intraday_enabled is True
-              and ec.intraday_interval_minutes == 5)
+        check("intraday_enabled 默认 True / 间隔1分钟(实时化)", ec.intraday_enabled is True
+              and ec.intraday_interval_minutes == 1)
         check("freeze 阈值默认 -1.5/-4", ec.freeze_z == -1.5 and ec.freeze_r5 == -4.0)
         migrated = C._migrate({})
         check("旧配置迁移自动补齐 etf 字段", AppConfig.model_validate(migrated).etf.enabled is True)
