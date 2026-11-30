@@ -609,7 +609,12 @@ def _migrate(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_config() -> AppConfig:
-    """加载配置（带内存缓存）"""
+    """加载配置（带内存缓存）。
+
+    配置文件损坏时**先备份再回退**：旧实现直接 `default_config()` + `save_config()`
+    覆盖，等于把用户的标的池/持仓/阈值一次性清空且无法找回（磁盘写一半断电、
+    手工编辑漏个逗号都会触发）。现在把坏文件另存为 config.broken-<时间>.json 再回退。
+    """
     global _config
     with _lock:
         if _config is not None:
@@ -624,20 +629,43 @@ def load_config() -> AppConfig:
                 _config = cfg
                 return _config
             except Exception as exc:  # noqa: BLE001
-                print(f"[config] 配置文件解析失败，使用默认配置: {exc}")
+                bak = _backup_broken_config()
+                print(f"[config] 配置文件解析失败，已备份到 {bak or '（备份失败）'}，"
+                      f"本次使用默认配置: {exc}")
         _config = default_config()
         save_config(_config)
         return _config
 
 
+def _backup_broken_config() -> str | None:
+    """把无法解析的配置文件另存一份，避免默认配置把它覆盖掉（数据可恢复）。"""
+    try:
+        import time as _t
+        bak = CONFIG_FILE.with_name(f"config.broken-{_t.strftime('%Y%m%d-%H%M%S')}.json")
+        CONFIG_FILE.replace(bak)
+        return bak.name
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def save_config(cfg: AppConfig) -> None:
-    """保存配置到磁盘并更新缓存"""
+    """保存配置到磁盘并更新缓存（原子写：先写临时文件再 rename）。
+
+    直接 write_text 在写入过程中被中断（断电 / kill -9 / 磁盘满）会留下半截
+    JSON，下次启动就落到"解析失败 → 默认配置"分支，用户的池子直接没了。
+    """
     global _config
     with _lock:
-        CONFIG_FILE.write_text(
-            json.dumps(cfg.model_dump(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        try:
+            tmp = CONFIG_FILE.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(cfg.model_dump(), ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+            import os as _os
+            _os.replace(tmp, CONFIG_FILE)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[config] 配置保存失败: {exc}")
         _config = cfg
 
 

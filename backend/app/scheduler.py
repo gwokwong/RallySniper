@@ -1231,6 +1231,21 @@ def _ignition_job() -> None:
         print(f"[scheduler] 点火监控失败: {exc}")
 
 
+def _tdx_latest_job() -> None:
+    """15:14 预热通达信指标信号（晚于 K 线刷新 15:10，早于情绪面板 15:18）。
+
+    全市场 5200 只计算约 25 秒，放在这里算完写缓存，用户 15:15 之后打开页面
+    即命中，不会看到"计算中"；也避免多个页面同时打开各自触发一遍计算。
+    """
+    try:
+        if ds.market_status()["status"] == "closed":
+            return
+        r = tdxwatch.latest_signals(block=True)
+        print(f"[scheduler] 通达信指标预热: {len(r.get('signals') or {})} 只")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 通达信指标预热失败: {exc}")
+
+
 def start() -> dict[str, Any]:
     """启动全部定时任务（幂等）：全市场、昨日涨停、持仓卖出。"""
     global _scheduler
@@ -1288,6 +1303,11 @@ def start() -> dict[str, Any]:
             _signal_eval_job,
             trigger=CronTrigger(hour=int(se_h), minute=int(se_m), timezone="Asia/Shanghai"),
             id="signal_eval", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _tdx_latest_job,
+            trigger=CronTrigger(hour=15, minute=14, timezone="Asia/Shanghai"),
+            id="tdx_latest", max_instances=1, coalesce=True,
         )
         if cfg.etf.enabled:
             ef_h, ef_m = cfg.etf.refresh_time.split(":")
@@ -1478,6 +1498,13 @@ def refresh() -> dict[str, Any]:
             _signal_eval_job,
             trigger=CronTrigger(hour=int(se_h), minute=int(se_m), timezone="Asia/Shanghai"),
             id="signal_eval", max_instances=1, coalesce=True,
+        )
+        if _scheduler.get_job("tdx_latest"):
+            _scheduler.remove_job("tdx_latest")
+        _scheduler.add_job(
+            _tdx_latest_job,
+            trigger=CronTrigger(hour=15, minute=14, timezone="Asia/Shanghai"),
+            id="tdx_latest", max_instances=1, coalesce=True,
         )
         if _scheduler.get_job("etf_refresh"):
             _scheduler.remove_job("etf_refresh")

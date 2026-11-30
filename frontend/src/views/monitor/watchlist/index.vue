@@ -106,6 +106,10 @@
           </template>
         </ElTableColumn>
         <ElTableColumn label="指标信号" width="130">
+          <template #header>
+            <span>指标信号</span>
+            <span v-if="tdxComputing" class="ml-1 text-xs text-gray-400">计算中</span>
+          </template>
           <template #default="{ row }">
             <template v-if="(tdxMap[row.code] || []).length">
               <ElTag v-for="t in tdxMap[row.code]" :key="t.signal" size="small"
@@ -114,7 +118,7 @@
                 {{ t.signal === '鬼手抄底' ? '⭐抄底' : t.signal === '鬼手减仓' ? '⚠️减仓' : t.signal }}{{ t.days_ago > 0 ? `·${t.days_ago}日前` : '' }}
               </ElTag>
             </template>
-            <span v-else class="text-xs text-gray-300">--</span>
+            <span v-else class="text-xs text-gray-300">{{ tdxComputing ? '计算中…' : '--' }}</span>
           </template>
         </ElTableColumn>
         <ElTableColumn label="战法信号" min-width="240">
@@ -333,13 +337,26 @@ const isHeld = (row: WatchlistRow) => heldCodes.value.includes(row.code)
 const isFirst = (row: WatchlistRow) => rows.value[0]?.code === row.code
 const isLast = (row: WatchlistRow) => rows.value[rows.value.length - 1]?.code === row.code
 
-const tdxMap = ref<Record<string, string[]>>({})
+const tdxMap = ref<Record<string, { signal: string; days_ago: number }[]>>({})
+const tdxComputing = ref(false)
 
-async function loadTdx() {
+// 后端首次计算全市场指标信号约 25 秒，接口会立刻返回 computing=true（不再挂住请求）。
+// 这里看到该标记就定时重试，算完即渲染，用户无需手动刷新。
+async function loadTdx(retries = 8) {
   try {
     const res: any = await monitorApi.tdxLatest()
+    if (res?.computing) {
+      tdxComputing.value = true
+      if (retries > 0) {
+        setTimeout(() => loadTdx(retries - 1), 5000)
+      }
+      return
+    }
+    tdxComputing.value = false
     tdxMap.value = res?.signals || {}
-  } catch { /* 静默 */ }
+  } catch {
+    /* 静默 */
+  }
 }
 
 async function loadData(showLoading = true) {

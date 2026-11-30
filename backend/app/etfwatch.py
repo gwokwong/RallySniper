@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from datetime import datetime
@@ -51,10 +52,18 @@ def _load_state() -> dict[str, Any]:
 
 
 def _persist_state(state: dict[str, Any]) -> None:
+    """原子写纸面持仓状态。
+
+    旧实现直接 write_text：写入中途被中断会留下半截 JSON，`_load_state` 吞掉
+    解析错误返回 {} → in_position 标记全部丢失 → 持仓 ETF 的卖出预警静默失效。
+    """
     try:
-        STATE_FILE.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, STATE_FILE)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[etfwatch] 纸面持仓落盘失败: {str(exc)[:80]}")
 
 
 # ----------------------------- K线缓存 -----------------------------
@@ -116,6 +125,8 @@ def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, A
     # 1) 全市场快照（东财；限流时返回空列表）
     try:
         for x in ds.etf_spot(30) or []:
+            if not isinstance(x, dict):      # 上游偶发混入 None（整池画像会因此 500）
+                continue
             code = str(x.get("code") or "").zfill(6)
             if code in want_set and x.get("price"):
                 out[code] = {"code": code, "name": x.get("name"), "price": x.get("price"),
@@ -134,7 +145,7 @@ def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, A
             print(f"[etfwatch] ETF按码行情获取失败: {exc}")
             fill = {}
         for code, q in fill.items():
-            if not q.get("price"):
+            if not isinstance(q, dict) or not q.get("price"):
                 continue
             out[code] = {
                 "code": code,
@@ -614,6 +625,24 @@ def _score_abr(abr: float | None) -> float | None:
     return _clamp(50 + (float(abr) - 0.5) * 400)
 
 
+def _f(value: Any) -> float | None:
+    """任意来源的数值 → 有限浮点；不能转就 None。
+
+    上游（新浪 JSON / 腾讯文本行 / 东财）偶尔把价格给成字符串、或给 NaN/inf。
+    直接 float() 会抛 ValueError，而异常在整池循环里意味着**整轮画像失败**；
+    转成 None 后最坏只是这一只标的少了某个维度，不会连带其它标的。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
 def _fmt(v: Any, spec: str = "+.1f", unit: str = "") -> str:
     """None 安全格式化。
 
@@ -662,40 +691,41 @@ def fund_profile(code: str, name: str = "", micro: dict[str, Any] | None = None,
     fl = flow if flow is not None else (ds.etf_flow_map([code]).get(code) or {})
     if not fm and not mi and not fl:
         return None
-    price = mi.get("price") or fl.get("price") or fm.get("price")
+    # 所有数值统一过 _f：字符串/NaN 只让该维度缺失，不让整池画像抛异常
+    price = _f(mi.get("price")) or _f(fl.get("price")) or _f(fm.get("price"))
     if not price:
         return None
-    pct = mi.get("pct") if mi.get("pct") is not None else fm.get("pct")
-    vr = mi.get("vr") if mi.get("vr") is not None else fm.get("vr")
+    pct = _f(mi.get("pct")) if mi.get("pct") is not None else _f(fm.get("pct"))
+    vr = _f(mi.get("vr")) if mi.get("vr") is not None else _f(fm.get("vr"))
     # 分档净额（仅新浪口径有）
     super_net = big_net = retail_net = None
     net_in: float | None = None
     net_ratio: float | None = None
     source = "tencent_proxy"
-    if fl.get("prime_net") is not None and (fl.get("amount") or 0) > 0:
-        net_in = float(fl["prime_net"])
-        amt_f = float(fl["amount"])
+    if _f(fl.get("prime_net")) is not None and (_f(fl.get("amount")) or 0) > 0:
+        net_in = _f(fl.get("prime_net"))
+        amt_f = _f(fl.get("amount")) or 0.0
         net_ratio = net_in / amt_f * 100
-        super_net, big_net = float(fl.get("super_net") or 0), float(fl.get("big_net") or 0)
-        retail_net = float(fl.get("retail_net") or 0)
+        super_net, big_net = _f(fl.get("super_net")) or 0.0, _f(fl.get("big_net")) or 0.0
+        retail_net = _f(fl.get("retail_net")) or 0.0
         source = "sina"
-    elif fm.get("net_in") is not None:
-        net_in, net_ratio, source = fm.get("net_in"), fm.get("net_ratio"), "eastmoney"
+    elif _f(fm.get("net_in")) is not None:
+        net_in, net_ratio, source = _f(fm.get("net_in")), _f(fm.get("net_ratio")), "eastmoney"
     elif mi.get("out_vol") is not None and mi.get("in_vol") is not None:
         # 腾讯代理：净主动买入额 =（外盘−内盘）× 手数 × 100 × 均价
-        diff = float(mi["out_vol"]) - float(mi["in_vol"])
-        avg = float(mi.get("avg_price") or price)
+        diff = (_f(mi["out_vol"]) or 0.0) - (_f(mi["in_vol"]) or 0.0)
+        avg = _f(mi.get("avg_price")) or price
         net_in = diff * 100 * avg
-        amt = float(mi.get("amount") or 0)
+        amt = _f(mi.get("amount")) or 0.0
         net_ratio = (net_in / amt * 100) if amt > 0 else None
         source = "tencent_proxy"
-    prem = mi.get("premium")
-    abr = mi.get("abr")
-    gap_avg = mi.get("gap_to_avg")
-    pct_v = float(pct or 0)
+    prem = _f(mi.get("premium"))
+    abr = _f(mi.get("abr"))
+    gap_avg = _f(mi.get("gap_to_avg"))
+    pct_v = _f(pct) or 0.0
     # 封板判定（价格贴当日最高且涨幅接近 ETF 涨幅上限）
-    sealed = bool(pct_v >= 9.3 and mi.get("high")
-                  and abs(float(price) - float(mi["high"])) < 1e-6)
+    _high = _f(mi.get("high"))
+    sealed = bool(pct_v >= 9.3 and _high and abs(price - _high) < 1e-6)
 
     # ---- 加权合成（缺失维度自动归一化，保证池内/全局可比）----
     # 腾讯代理口径（东财限流时的兜底）只覆盖"主动买−主动卖"，不区分单笔大小，
@@ -814,10 +844,11 @@ def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
         # 全市场：新浪列表（1743 只）取成交额前 top*15 只 + 腾讯微观，
         # 再对成交额靠前的候选补真实大单资金流（并发 12，约 2 秒）。
         # 资金榜 Top20 必然落在高成交额里，所以只精算前 120 只，不必扫全市场。
-        snap = ds.etf_flow_snapshot(top=max(200, top * 15))
+        snap = ds.etf_flow_snapshot(top=max(200, top * 15)) or {}
         cand = [(code, m) for code, m in snap.items()
-                if not m.get("is_cash") and (m.get("amount") or 0) >= 5e7]
-        cand.sort(key=lambda x: -(float(x[1].get("amount") or 0)))
+                if isinstance(m, dict)                     # 上游混入 None 时整榜会 500
+                and not m.get("is_cash") and (_f(m.get("amount")) or 0) >= 5e7]
+        cand.sort(key=lambda x: -(_f(x[1].get("amount")) or 0.0))
         cand = cand[:max(120, top * 6)]
         flow_all = ds.etf_flow_map([c for c, _ in cand], workers=12)
         rows = []
@@ -1151,7 +1182,9 @@ def intraday_check() -> dict[str, Any]:
         c = hist["close"].astype(float)
         mid = float(c.rolling(20).mean().iloc[-1])
         up = float((c.rolling(20).mean() + ec.bb_std * c.rolling(20).std(ddof=0)).iloc[-1])
-        live = float(q["price"])
+        live = _f(q.get("price"))
+        if not live or not (mid > 0):
+            continue  # 价格/中轨异常时跳过单只，不影响整池
         rec = state.get(code) or {}
         in_pos = bool(rec.get("in_position")) or code in _held_codes()
         # ===== L1 两级提醒第二级（次日盘中）=====

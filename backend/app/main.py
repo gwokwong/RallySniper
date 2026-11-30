@@ -84,6 +84,24 @@ def ok(data: Any, msg: str = "success") -> dict[str, Any]:
     return {"code": 200, "msg": msg, "data": data}
 
 
+@app.exception_handler(Exception)
+async def _unhandled_exception(request, exc: Exception):  # noqa: ANN001
+    """兜底异常 → 统一 JSON。
+
+    FastAPI 默认把未捕获异常变成纯文本 "Internal Server Error"，前端按
+    {code,msg,data} 解析会直接抛 JSON 解析错误，页面上只看到白屏/红条而看不到
+    任何有用信息。这里统一成同一套结构，并把异常类型带回，便于定位。
+    只影响真正的未处理异常（HTTPException/校验错误仍走框架默认处理）。
+    """
+    import traceback
+
+    from fastapi.responses import JSONResponse
+    print("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    return JSONResponse(status_code=500,
+                        content={"code": 500, "msg": f"{type(exc).__name__}: {str(exc)[:200]}",
+                                 "data": None, "path": str(request.url.path)})
+
+
 # ----------------------------- 基础 -----------------------------
 
 @app.get("/api/health")
@@ -734,8 +752,14 @@ def positions_plan() -> dict[str, Any]:
 
 @app.get("/api/tdx/latest")
 def tdx_latest() -> dict[str, Any]:
-    """最近一个已完成交易日的通达信指标信号（按代码聚合）。"""
-    return ok(tdxwatch.latest_signals())
+    """最近一个已完成交易日的通达信指标信号（按代码聚合）。
+
+    **绝不阻塞请求线程**：命中内存/磁盘缓存直接返回；未命中只启动一个后台计算
+    线程并返回 computing=True（约 25 秒），前端看到该标记会自动重试。
+    旧实现在请求线程里同步跑全市场 5200 只，实测 90s+ 超时；多个页面同时打开
+    时还会各跑一份，把 CPU 打满。
+    """
+    return ok(tdxwatch.latest_signals(block=False))
 
 
 @app.get("/api/market/scan-status")

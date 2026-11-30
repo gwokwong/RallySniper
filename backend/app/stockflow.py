@@ -84,17 +84,28 @@ def _today_str() -> str:
     return raw if "-" in raw else f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
 
 
+def _f(value: Any) -> float | None:
+    """任意来源数值 → 有限浮点；不能转就 None（脏值只丢该维度，不让整表 500）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if (f != f or f in (float("inf"), float("-inf"))) else f
+
+
 def profile(code: str, flow: dict[str, Any] | None = None,
             quote: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """单只个股的资金画像。flow/quote 可由调用方批量预取后传入。"""
     fl = flow if flow is not None else (ds.stock_flow_map([code]).get(code) or {})
-    if not fl:
+    if not fl or not isinstance(fl, dict):
         return None
     qt = quote if quote is not None else (ds.spot_quote_map([code]).get(code) or {})
-    prime = float(fl.get("prime_net") or 0)
-    amt = float(qt.get("amount") or 0)
+    prime = _f(fl.get("prime_net")) or 0.0
+    amt = _f(qt.get("amount")) or 0.0
     prime_ratio = round(prime / amt * 100, 2) if amt > 0 else None
-    quadrant, action, tags = _quadrant(fl.get("cost20_gap"), prime, prime_ratio)
+    quadrant, action, tags = _quadrant(_f(fl.get("cost20_gap")), prime, prime_ratio)
     # 数据新鲜度：东财报表盘前只更新到前一交易日。把昨日资金当成今天的买卖依据
     # 是这类"资金提醒"最容易犯的错，因此显式标记，前端据此降级展示。
     d = str(fl.get("date") or "")
@@ -102,24 +113,30 @@ def profile(code: str, flow: dict[str, Any] | None = None,
     stale = bool(d and today and d != today)
     if stale:
         tags = [f"资金数据为 {d}（非当日）"] + list(tags)
+    c20, c60 = _f(fl.get("cost20")), _f(fl.get("cost60"))
     return {
-        "code": fl["code"], "name": fl.get("name") or qt.get("name") or fl["code"],
-        "close": fl.get("close") if fl.get("close") is not None else qt.get("price"),
-        "pct": (fl.get("pct") if fl.get("pct") is not None
-                else qt.get("change_pct")),
+        "code": fl.get("code") or code,
+        "name": fl.get("name") or qt.get("name") or fl.get("code") or code,
+        "close": (_f(fl.get("close")) if _f(fl.get("close")) is not None
+                  else _f(qt.get("price"))),
+        "pct": (_f(fl.get("pct")) if _f(fl.get("pct")) is not None
+                else _f(qt.get("change_pct"))),
         "amount_yi": round(amt / 1e8, 2) if amt else None,
         "prime_net_yi": round(prime / 1e8, 2),
         "prime_ratio": prime_ratio,
-        "super_net_yi": round(float(fl.get("super_net") or 0) / 1e8, 2),
-        "big_net_yi": round(float(fl.get("big_net") or 0) / 1e8, 2),
-        "cost20": fl.get("cost20"), "cost60": fl.get("cost60"),
-        "cost20_gap": fl.get("cost20_gap"), "cost60_gap": fl.get("cost60_gap"),
-        "org_part": (round(float(fl["org_part"]) * 100, 1)
-                     if fl.get("org_part") is not None else None),
+        "super_net_yi": round((_f(fl.get("super_net")) or 0.0) / 1e8, 2),
+        "big_net_yi": round((_f(fl.get("big_net")) or 0.0) / 1e8, 2),
+        "cost20": round(c20, 4) if c20 else None,
+        "cost60": round(c60, 4) if c60 else None,
+        "cost20_gap": round((_f(fl.get("cost20_gap")) or 0.0), 2)
+        if _f(fl.get("cost20_gap")) is not None else None,
+        "cost60_gap": round((_f(fl.get("cost60_gap")) or 0.0), 2)
+        if _f(fl.get("cost60_gap")) is not None else None,
+        "org_part": (round((_f(fl.get("org_part")) or 0.0) * 100, 1)
+                     if _f(fl.get("org_part")) is not None else None),
         # 东财 TOTALSCORE 是长浮点（80.61523668），不 round 会顶破表格列宽
-        "score": (round(float(fl["score"]), 1)
-                  if fl.get("score") is not None else None),
-        "rank": fl.get("rank"),
+        "score": (round(_f(fl.get("score")), 1) if _f(fl.get("score")) is not None else None),
+        "rank": _f(fl.get("rank")),
         "date": d or None, "stale": stale,
         "quadrant": quadrant, "action": action, "tags": tags,
         "source": fl.get("source"),
@@ -143,7 +160,8 @@ def scan(scope: str = "pool", top: int = 30) -> dict[str, Any]:
         # 只对候选取行情：全市场 5000+ 只逐个取行情会拼出超长 URL / 触发降级链，
         # 曾是本接口卡死 2 分钟以上的根因（东财 push2 限流）。资金榜排序只依赖净额，
         # 行情（成交额）只用于算净占比，因此按净额先截断再补行情即可。
-        ranked = sorted(flows.items(), key=lambda kv: -(float(kv[1].get("prime_net") or 0)))
+        ranked = sorted(((c, v) for c, v in flows.items() if isinstance(v, dict)),
+                        key=lambda kv: -(_f(kv[1].get("prime_net")) or 0.0))
         cand = ranked[:max(80, min(len(ranked), top * 4))]
         quotes = ds.spot_quote_map([c for c, _ in cand])
         rows = []

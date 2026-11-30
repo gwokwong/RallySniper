@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from datetime import datetime, date, timedelta
 from functools import lru_cache
@@ -61,68 +62,99 @@ def find_function(*candidates: str) -> tuple[Callable, str] | None:
 # ----------------------------- 缓存 -----------------------------
 
 class TTLCache:
-    """线程安全 TTL 缓存 + 失败熔断。
+    """TTL 缓存 + 失败熔断（带锁、带键上限）。
 
     东方财富 push2 行情接口限流时，短时间内反复重试会延长封禁时间，
     因此对失败结果做短时缓存（circuit breaker），并对外暴露状态。
+
+    失败还要**指数退避**：本机东财 push2 是网络层不通（不是限流），每次尝试要
+    白等 18 秒。旧实现固定 120 秒后重试，等于每 2 分钟就有一次 18 秒的接口卡顿
+    （/api/monitor/fund-anomalies 实测稳定 18 秒，超过前端 15 秒超时）。
+    现在连续失败时冷却时间翻倍、上限 30 分钟；任何一次成功立刻清零。
     """
 
     # 键基数上限：按代码集合缓存的接口（如 etf_flow_xxx）长时间运行会不断产生新键。
     def __init__(self) -> None:
         self._store: dict[str, tuple[float, Any]] = {}
-        self._failures: dict[str, tuple[float, str]] = {}
-        self._failure_ttl = 120  # 失败后 2 分钟内不再重试同一接口
+        self._failures: dict[str, tuple[float, str, int]] = {}   # key -> (时间, 原因, 连续次数)
+        self._failure_ttl = 120   # 首次失败的冷却时长（秒），后续按 2 倍退避
+        self._max_cooldown = 1800  # 冷却上限 30 分钟
         self._max_keys = 300
-        self._locks: dict[str, bool] = {}
+        self._lock = threading.RLock()
+
+    def _cooldown(self, key: str) -> float:
+        """该键当前冷却时长（秒）：120s → 240s → … → 1800s。"""
+        hit = self._failures.get(key)
+        n = hit[2] if hit else 1
+        return min(self._failure_ttl * (2 ** max(0, n - 1)), self._max_cooldown)
 
     def _evict(self) -> None:
         """超出键上限时按写入时间淘汰最旧的 1/4，避免长跑进程内存单调增长。"""
-        if len(self._store) <= self._max_keys:
-            return
-        for k, _ in sorted(self._store.items(), key=lambda kv: kv[1][0])[: max(1, len(self._store) // 4)]:
-            self._store.pop(k, None)
+        if len(self._store) > self._max_keys:
+            for k, _ in sorted(self._store.items(), key=lambda kv: kv[1][0])[
+                    : max(1, len(self._store) // 4)]:
+                self._store.pop(k, None)
+        # 失败表同样要清：旧实现只清 _store，反复失败的键（每天新代码组合都会产生
+        # 新键）会永久驻留，长跑进程内存单调增长。过期的直接删，超限的按时间淘汰。
+        now = time.time()
+        for k in [k for k, v in self._failures.items()
+                  if now - v[0] > self._max_cooldown]:
+            self._failures.pop(k, None)
+        if len(self._failures) > self._max_keys:
+            for k, _ in sorted(self._failures.items(), key=lambda kv: kv[1][0])[
+                    : max(1, len(self._failures) // 4)]:
+                self._failures.pop(k, None)
 
     def get_or_fetch(self, key: str, ttl: int, fetcher: Callable[[], Any]) -> Any:
         now = time.time()
-        cached = self._store.get(key)
-        if cached and now - cached[0] < ttl:
-            return cached[1]
+        with self._lock:
+            cached = self._store.get(key)
+            if cached and now - cached[0] < ttl:
+                return cached[1]
+            # 熔断中：返回上一次成功值（哪怕过期），否则返回 None
+            failure = self._failures.get(key)
+            if failure and now - failure[0] < self._cooldown(key):
+                return cached[1] if cached else None
 
-        # 熔断中：返回上一次成功值（哪怕过期），否则返回 None
-        failure = self._failures.get(key)
-        if failure and now - failure[0] < self._failure_ttl:
-            return cached[1] if cached else None
-
+        # 取值在锁外执行：外部请求可能耗时数十秒，持锁会让所有线程排队
         value = fetcher()
-        if value is None:
-            self._failures[key] = (now, "fetch returned None")
-        else:
-            self._failures.pop(key, None)
-            self._store[key] = (now, value)
-            self._evict()
+        with self._lock:
+            if value is None:
+                prev = self._failures.get(key)
+                self._failures[key] = (now, "fetch returned None", (prev[2] + 1) if prev else 1)
+                self._evict()
+            else:
+                self._failures.pop(key, None)
+                self._store[key] = (now, value)
+                self._evict()
         return value
 
     def peek(self, key: str) -> Any | None:
         """读取缓存值（不过期校验），用于本地持久缓存预热。"""
-        cached = self._store.get(key)
-        return cached[1] if cached else None
+        with self._lock:
+            cached = self._store.get(key)
+            return cached[1] if cached else None
 
     def put(self, key: str, value: Any) -> None:
         """直接写入缓存并清除该键的熔断状态。"""
-        self._store[key] = (time.time(), value)
-        self._failures.pop(key, None)
+        with self._lock:
+            self._store[key] = (time.time(), value)
+            self._failures.pop(key, None)
+            self._evict()
 
     def is_degraded(self, key: str) -> bool:
-        failure = self._failures.get(key)
-        return bool(failure and time.time() - failure[0] < self._failure_ttl)
+        with self._lock:
+            failure = self._failures.get(key)
+            return bool(failure and time.time() - failure[0] < self._cooldown(key))
 
     def clear(self, key: str | None = None) -> None:
-        if key is None:
-            self._store.clear()
-            self._failures.clear()
-        else:
-            self._store.pop(key, None)
-            self._failures.pop(key, None)
+        with self._lock:
+            if key is None:
+                self._store.clear()
+                self._failures.clear()
+            else:
+                self._store.pop(key, None)
+                self._failures.pop(key, None)
 
 
 cache = TTLCache()
@@ -1893,23 +1925,9 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
         syms.append(s)
         back[s[2:]] = c
     out: dict[str, dict[str, Any]] = {}
-    try:
-        import requests
-        sess = requests.Session()
-    except Exception:  # noqa: BLE001
-        return {}
-    # 分批：腾讯单次 URL 过长会静默截断（实测一次塞 400 个只回 181 个），
-    # 80 个/批既能拿全，也不会把 URL 拉爆。
-    for i in range(0, len(syms), 80):
-        batch = syms[i:i + 80]
-        try:
-            r = sess.get("https://qt.gtimg.cn/q=" + ",".join(batch), timeout=8,
-                         headers={"User-Agent": "Mozilla/5.0"})
-            r.encoding = "gbk"
-        except Exception as exc:  # noqa: BLE001
-            print(f"[datasource] etf_micro_map 第{i // 80 + 1}批失败: {str(exc)[:60]}")
-            continue
-        for seg in r.text.split(";"):
+
+    def _parse(text: str) -> None:
+        for seg in text.split(";"):
             seg = seg.strip()
             if "~" not in seg:
                 continue
@@ -1926,7 +1944,8 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
                 except Exception:  # noqa: BLE001
                     return None
             outv, inv = num(7), num(8)
-            abr = (outv / (outv + inv)) if (outv is not None and inv is not None and outv + inv > 0) else None
+            abr = (outv / (outv + inv)) if (outv is not None and inv is not None
+                                           and outv + inv > 0) else None
             price, avg = num(3), num(51)
             out[code] = {
                 "code": code, "name": f[1], "price": price, "pre_close": num(4), "open": num(5),
@@ -1940,4 +1959,25 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
                 "weicha": num(50), "premium": num(77), "iopv": num(78),
                 "source": "tencent",
             }
+
+    # 分批：腾讯单次 URL 过长会静默截断（实测一次塞 400 个只回 181 个），
+    # 80 个/批既能拿全，也不会把 URL 拉爆。Session 必须显式关闭：旧实现每轮
+    # 新建一个且从不 close，ETF 资金监控 60 秒轮询一天会堆出上千个未释放连接。
+    sess = requests.Session()
+    try:
+        for i in range(0, len(syms), 80):
+            batch = syms[i:i + 80]
+            try:
+                r = sess.get("https://qt.gtimg.cn/q=" + ",".join(batch), timeout=8,
+                             headers={"User-Agent": "Mozilla/5.0"})
+                r.encoding = "gbk"
+            except Exception as exc:  # noqa: BLE001
+                print(f"[datasource] etf_micro_map 第{i // 80 + 1}批失败: {str(exc)[:60]}")
+                continue
+            _parse(r.text)
+    finally:
+        try:
+            sess.close()
+        except Exception:  # noqa: BLE001
+            pass
     return out
