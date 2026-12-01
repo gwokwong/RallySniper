@@ -1219,8 +1219,19 @@ def intraday_check() -> dict[str, Any]:
         prev_td = None
     alerts: list[dict[str, Any]] = []
     dirty = False
+    item_map = {it.code: it for it in ec.pool}
     for code, name in _pool_codes():
         q = spot.get(code)
+        it = item_map.get(code) or item_map.get(str(code).zfill(6))
+        # 手动盯盘线：与布林带数据无关，只要有实时价就独立判定（用户自定义操作纪律）
+        if q and q.get("price") and it is not None and _f(it.alert_below):
+            _line = _f(it.alert_below)
+            _live_c = _f(q.get("price"))
+            if _live_c and _live_c <= _line and f"{code}:custom_below" not in _intraday_alerted:
+                _intraday_alerted.add(f"{code}:custom_below")
+                alerts.append({"code": code, "name": name or q.get("name", code), "direction": "down",
+                               "kind": "📌手动盯盘线触发", "price": _live_c, "line": round(_line, 3),
+                               "note": it.alert_below_note or "跌破你设定的手动操作线——按纪律执行"})
         df = bars.get(code)
         if not q or not q.get("price") or df is None:
             continue

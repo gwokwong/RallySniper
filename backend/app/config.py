@@ -466,6 +466,10 @@ class MarketFilterConfig(BaseModel):
 class EtfItem(BaseModel):
     code: str = Field(description="ETF 代码（6位）")
     name: str = Field(default="", description="ETF 名称")
+    alert_below: float | None = Field(default=None,
+                                      description="手动盯盘线：盘中现价跌破该价即推送一次预警（每标的每日至多一次），"
+                                                  "用于自定义操作纪律（如『跌破1.20先减一半』）；不设则不触发")
+    alert_below_note: str = Field(default="", description="跌破手动盯盘线时的提示文案（拼进预警，说明该执行什么纪律）")
 
 
 class EtfConfig(BaseModel):
