@@ -816,6 +816,21 @@ def _tailpick_job(label: str = "尾盘") -> None:
         print(f"[scheduler] {label}优选失败: {exc}")
 
 
+def _tailpick_watch_job() -> None:
+    """低吸提醒（每分钟，仅交易时段）：昨日候选回落进买入区间/破位即推送。
+
+    区间与止损由 15:38「明日候选」自动生成（tailpick.persist_buy_watch），
+    生成日不触发，次日首个交易会话激活；每标的「进区间」「破位」各至多提醒一次。
+    """
+    try:
+        from . import tailpick
+        r = tailpick.watch_check()
+        if r.get("alerts"):
+            print(f"[scheduler] 低吸提醒: {len(r['alerts'])} 条")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 低吸提醒失败: {exc}")
+
+
 def _auction_job() -> None:
     """竞价承接扫描（9:26，集合竞价后开盘前）：持仓/标的池/ETF 量价分层处置指引。"""
     try:
@@ -1441,6 +1456,12 @@ def start() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(pl_h), minute=int(pl_m), timezone="Asia/Shanghai"),
                 id="tailpick_plan", max_instances=1, coalesce=True,
             )
+            if getattr(cfg.scan, "tailpick_watch_enabled", True):
+                _scheduler.add_job(
+                    _tailpick_watch_job,
+                    trigger=IntervalTrigger(minutes=1, timezone="Asia/Shanghai"),
+                    id="tailpick_watch", max_instances=1, coalesce=True,
+                )
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")
         _scheduler.add_job(
             _daily_check_job,
@@ -1681,6 +1702,14 @@ def refresh() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(pl_h), minute=int(pl_m), timezone="Asia/Shanghai"),
                 id="tailpick_plan", max_instances=1, coalesce=True,
             )
+            if getattr(cfg.scan, "tailpick_watch_enabled", True):
+                if _scheduler.get_job("tailpick_watch"):
+                    _scheduler.remove_job("tailpick_watch")
+                _scheduler.add_job(
+                    _tailpick_watch_job,
+                    trigger=IntervalTrigger(minutes=1, timezone="Asia/Shanghai"),
+                    id="tailpick_watch", max_instances=1, coalesce=True,
+                )
         if _scheduler.get_job("daily_check"):
             _scheduler.remove_job("daily_check")
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")

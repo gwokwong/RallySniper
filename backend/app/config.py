@@ -191,6 +191,7 @@ class ScanConfig(BaseModel):
     tailpick_enabled: bool = Field(default=True, description="尾盘优选推荐开关（个股≤4只+ETF建议）")
     tailpick_time: str = Field(default="14:35", description="尾盘优选计算推送时点(HH:MM)：14:35 开始算、14:40 前送达，赶在尾盘买入")
     tailpick_plan_time: str = Field(default="15:38", description="明日候选推送时点(HH:MM)：盘后基于收盘数据预筛次日优选，提前一天通知")
+    tailpick_watch_enabled: bool = Field(default=True, description="低吸提醒开关：次日盘中候选回落进买入区间（昨收~+3%）/跌破止损即推送，每标的每日至多一次")
     tdx_enabled: bool = Field(default=True, description="通达信指标日K预警（收盘后）：鬼手抄底（回测7-11月485次、次日开盘买胜率71.8%/均+5.82%）、"
                                                        "鬼手减仓（信号后5日均-2.50%的卖出预警）等；CCI超卖/金叉反弹触发过频不提醒")
     tdx_time: str = Field(default="15:15", description="通达信指标预警发送时点(HH:MM)：收盘后等K线刷新完成再扫描，用于次日操作")
