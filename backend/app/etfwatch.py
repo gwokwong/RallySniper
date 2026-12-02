@@ -122,19 +122,29 @@ def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, A
     want_set = set(want)
     out: dict[str, dict[str, Any]] = {}
 
-    # 1) 全市场快照（东财；限流时返回空列表）
-    try:
-        for x in ds.etf_spot(30) or []:
-            if not isinstance(x, dict):      # 上游偶发混入 None（整池画像会因此 500）
-                continue
-            code = str(x.get("code") or "").zfill(6)
-            if code in want_set and x.get("price"):
-                out[code] = {"code": code, "name": x.get("name"), "price": x.get("price"),
-                             "pre_close": x.get("pre_close"), "pct": x.get("pct"),
-                             "vr": x.get("vr"), "turnover": x.get("turnover"),
-                             "volume": x.get("volume"), "source": "eastmoney"}
-    except Exception as exc:  # noqa: BLE001
-        print(f"[etfwatch] 全市场ETF快照失败，改按码取数: {exc}")
+    # 1) 全市场快照（东财；限流时返回空列表）。负缓存：东财失败后 5 分钟内
+    #    不再撞它（akshare 限流重试单次数秒 CPU，盘中每分钟轮询经不起），
+    #    直接走第 2 步腾讯按码补——池内 10 只以内，成本可忽略。
+    global _EM_SPOT_FAIL_UNTIL
+    if time.monotonic() >= _EM_SPOT_FAIL_UNTIL:
+        try:
+            em_rows = ds.etf_spot(30) or []
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etfwatch] 全市场ETF快照失败，改按码取数: {exc}")
+            em_rows = []
+        if em_rows:
+            _EM_SPOT_FAIL_UNTIL = 0.0
+            for x in em_rows:
+                if not isinstance(x, dict):      # 上游偶发混入 None（整池画像会因此 500）
+                    continue
+                code = str(x.get("code") or "").zfill(6)
+                if code in want_set and x.get("price"):
+                    out[code] = {"code": code, "name": x.get("name"), "price": x.get("price"),
+                                 "pre_close": x.get("pre_close"), "pct": x.get("pct"),
+                                 "vr": x.get("vr"), "turnover": x.get("turnover"),
+                                 "volume": x.get("volume"), "source": "eastmoney"}
+        else:
+            _EM_SPOT_FAIL_UNTIL = time.monotonic() + 300
 
     # 2) 缺失标的按码补（腾讯优先）
     missing = [c for c in want if c not in out]
@@ -1128,6 +1138,7 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
 
 _intraday_alerted: set[str] = set()
 _intraday_date: str | None = None
+_EM_SPOT_FAIL_UNTIL = 0.0                # 东财全市场快照负缓存（monotonic 时点）
 _intraday_peak: dict[str, float] = {}   # code -> 当日盘中最高价（保护类预警的峰值锚点）
 _vwap_side: dict[str, str] = {}          # code -> above/at/below（分时均线攻防状态）
 _spot_fail_streak = 0                    # 行情源连续失败轮数（降级自愈告警用）

@@ -2009,39 +2009,54 @@ def vwap_from_bars(minute_df: pd.DataFrame, today: str) -> dict[str, Any] | None
             "bars": int(len(d)), "date": today}
 
 
+_EM_MINLINE_BACKOFF: dict[str, Any] = {"until": 0.0, "fail_n": 0}
+
+
 def etf_minute_vwap(code: str, ttl: int = 60) -> dict[str, Any] | None:
     """ETF 当日分时均线（VWAP，成交量加权均价，分时图黄线口径）。
 
-    数据=东财5分钟K（fund_etf_hist_min_em），过滤出今日bar后按量加权。
-    TTL 60 秒：盘中 1 分钟轮询节奏下每 ETF 每分钟至多 1 次请求；
-    非交易时段/无当日bar返回 None（调用方静默跳过）。
+    腾讯 mkline 优先（快、不受东财限流），东财 5 分钟 K 仅兜底且带失败负缓存：
+    东财限流时 akshare 内部重试+异常单次要数秒 CPU，而 fetch 靠腾讯成功返回
+    会让 get_or_fetch 视为「成功」——负缓存（10 分钟起指数退避，上限 1 小时）
+    避免盘中每分钟轮询时反复撞限流的东财。非交易时段/无当日bar返回 None。
     """
     code = str(code).zfill(6)
     key = f"etf_vwap_{code}"
+    today = datetime.now().strftime("%Y-%m-%d")
 
-    def fetch() -> dict[str, Any] | None:
-        today = datetime.now().strftime("%Y-%m-%d")
-        # 1) 东财5分钟K（限流时 None）
+    def _em_attempt() -> dict[str, Any] | None:
+        """东财 5 分钟 K。负缓存期内直接跳过；失败进入指数退避。"""
+        if time.monotonic() < _EM_MINLINE_BACKOFF["until"]:
+            return None
         try:
             ak = get_ak()
             df = _safe_call(ak.fund_etf_hist_min_em, code, period="5")
             if df is not None and not df.empty:
                 r = vwap_from_bars(df, today)
                 if r:
+                    _EM_MINLINE_BACKOFF.update(until=0.0, fail_n=0)  # 成功即清零
                     r["source"] = "eastmoney"
                     return r
         except Exception as exc:  # noqa: BLE001
             print(f"[datasource] etf_minute_vwap 东财失败 {code}: {str(exc)[:60]}")
-        # 2) 腾讯 mkline 兜底（不受东财限流影响）
+        _EM_MINLINE_BACKOFF["fail_n"] += 1
+        _EM_MINLINE_BACKOFF["until"] = time.monotonic() + min(
+            600 * (2 ** (_EM_MINLINE_BACKOFF["fail_n"] - 1)), 3600)
+        return None
+
+    def _tx_attempt() -> dict[str, Any] | None:
+        """腾讯 mkline 兜底→主源：m5 K 线现算 VWAP，不受东财限流影响。"""
         try:
             import urllib.request as _u
             sym = _etf_symbol_sina(code)
             url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={sym},m5,,80"
             raw = _u.urlopen(url, timeout=8).read().decode("utf-8", "ignore")
             data = json.loads(raw).get("data", {}).get(sym, {}).get("m5") or []
+
             def _t(ts: str) -> str:
                 ts = str(ts).replace("/", "-")
                 return ts if "-" in ts else f"{ts[:4]}-{ts[4:6]}-{ts[6:8]} {ts[8:10]}:{ts[10:12]}"
+
             rows = [{"时间": _t(b[0]), "收盘": float(b[2]),
                      "成交量": float(b[5])} for b in data if len(b) >= 6]
             if not rows:
@@ -2051,7 +2066,13 @@ def etf_minute_vwap(code: str, ttl: int = 60) -> dict[str, Any] | None:
                 r["source"] = "tencent"
             return r
         except Exception as exc:  # noqa: BLE001
-            print(f"[datasource] etf_minute_vwap 腾讯兜底失败 {code}: {str(exc)[:60]}")
+            print(f"[datasource] etf_minute_vwap 腾讯失败 {code}: {str(exc)[:60]}")
             return None
+
+    def fetch() -> dict[str, Any] | None:
+        r = _tx_attempt()          # 腾讯优先
+        if r:
+            return r
+        return _em_attempt()       # 腾讯失败才试东财（受负缓存约束）
 
     return cache.get_or_fetch(key, ttl, fetch)
