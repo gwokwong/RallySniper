@@ -26,3 +26,6 @@ backend/backtests/bt5y/
 reports/*.tmp
 backend/data/
 .zcode/
+# 本地后台启动残留（start.sh 输出）
+nohup.out
+backend/nohup.out

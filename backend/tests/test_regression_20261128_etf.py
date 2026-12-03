@@ -225,6 +225,8 @@ try:
         # ----------------------------- 6d. 分时均线（VWAP）防线 -----------------------------
         print("[6d] VWAP 分时均线攻防")
         ORIG_VWAP = ew.ds.etf_minute_vwap
+        ORIG_HELD = ew._held_codes
+        ew._held_codes = lambda: {ew._pool_codes()[0][0]}  # 持仓打桩：code0 视为持有（脱离真实配置）
         base_vwap = 1.05  # 合成K线序列的均价附近
         ew.ds.etf_minute_vwap = lambda code, ttl=60: {"vwap": base_vwap, "bars": 48, "date": "2026-03-21"}
         ew.ds.effective_trading_date = lambda *a, **k: {"date": "20260323"}
@@ -251,9 +253,36 @@ try:
             r3 = ew.intraday_check()
             rec = [a for a in r3["alerts"] if "分时均线收复" in a["kind"]]
             check("收复分时均线 → 收复告警", len(rec) >= 1, f"alerts={len(r3['alerts'])}")
+            # 浮盈回撤兑现：冲高(+5.7%)后回落≥2% → 🎯提醒（trail 每日一次）
+            ew._intraday_alerted.discard(f"{ew._pool_codes()[0][0]}:trail")
+            ew._intraday_peak.clear()
+            # 换平坦K线序列：昨收≈base_vwap，峰值/回撤百分比可控
+            flat = np.full(80, base_vwap) + np.sin(np.arange(80)) * 0.002
+            ew.ds.etf_history = lambda code, days=400: pd.DataFrame(
+                {"date": pd.date_range("2026-01-01", periods=80).strftime("%Y-%m-%d"),
+                 "open": flat, "close": flat, "high": flat * 1.001, "low": flat * 0.999,
+                 "volume": np.full(80, 1e5), "pct_change": np.concatenate([[0.], np.diff(flat) / flat[:-1] * 100])})
+            ew.refresh(force=True); ew.invalidate()
+            def spot_at(px):
+                return lambda ttl=30: [{"code": c, "name": n, "price": px, "pct": None,
+                                        "volume": None, "turnover": None} for c, n in ew._pool_codes()]
+            # r5: 冲高 +5.7%（建立峰值 1.1100）
+            ew.ds.etf_spot = spot_at(base_vwap * 1.057)
+            ew.intraday_check()
+            # r6: 回落 2.25%（自峰值）→ trail 触发
+            ew.ds.etf_spot = spot_at(base_vwap * 1.0323)
+            r6 = ew.intraday_check()
+            trail = [a for a in r6["alerts"] if "兑现提醒" in a["kind"]]
+            check("冲高后回落≥2% → 兑现提醒", len(trail) >= 1, f"alerts={len(r6['alerts'])}")
+            # r7: 去重
+            r7 = ew.intraday_check()
+            trail2 = [a for a in r7["alerts"] if "兑现提醒" in a["kind"]]
+            check("兑现提醒当日去重", len(trail2) == 0)
         finally:
             ew.ds.etf_minute_vwap = ORIG_VWAP
+            ew._held_codes = ORIG_HELD
             ew._vwap_side.clear()
+            ew._intraday_peak.clear()
 
         # ----------------------------- 7. 配置默认值 -----------------------------
         print("[7] 配置默认值")

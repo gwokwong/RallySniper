@@ -19,6 +19,7 @@ import json
 import re
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock as um
 
@@ -34,6 +35,10 @@ from app.config import load_config
 
 TMP = Path(tempfile.mkdtemp(prefix="lowbuy_"))
 _results = []
+# watch_check 内部用 datetime.now() 取当日；测试日期必须跟随系统时钟，否则
+# 过了零点后硬编码 20261203 会被当成「非交易时段」而假失败。
+TODAY_STR = datetime.now().strftime("%Y%m%d")
+CREATED_STR = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
 
 
 def check(name, cond, detail=""):
@@ -83,16 +88,16 @@ check("K线缺失/过短跳过不抛", isinstance(items2, list), str(items2))
 print("== 4) persist_buy_watch 原子落盘 ==")
 with um.patch.object(ds, "stock_history", lambda code, days=30: KLINE.copy()), \
      um.patch.object(ds, "effective_trading_date",
-                     lambda now=None: {"date": "20261202", "market_status": "after_hours"}):
+                     lambda now=None: {"date": CREATED_STR, "market_status": "after_hours"}):
     n = tp.persist_buy_watch(STOCKS)
 check("落盘条数=策略票数", n == 1, str(n))
 st = json.loads(tp.WATCH_FILE.read_text(encoding="utf-8"))
-check("created=生成日", st["created"] == "20261202", str(st.get("created")))
+check("created=生成日", st["created"] == CREATED_STR, str(st.get("created")))
 check("无 .tmp 残留", not (TMP / "tailpick_watch.json.tmp").exists())
 
 # ----------------------------- 5/6/7/8/9/10. watch_check -----------------------------
 print("== 5~10) watch_check 触发矩阵 ==")
-TP_NOW = {"date": "20261203", "market_status": "trading"}
+TP_NOW = {"date": TODAY_STR, "market_status": "trading"}
 ALERTS_SENT = []
 
 def fake_notify(title, body, sigs=None, **kw):
@@ -119,7 +124,7 @@ def run_check(price):
 # 5) 生成日不触发
 reset_state()
 with um.patch.object(ds, "effective_trading_date",
-                     lambda now=None: {"date": "20261202", "market_status": "trading"}), \
+                     lambda now=None: {"date": CREATED_STR, "market_status": "trading"}), \
      um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": 10.7}}):
     r = tp.watch_check()
 check("生成日不触发", not r.get("alerts"), str(r))
@@ -128,7 +133,7 @@ check("生成日不触发", not r.get("alerts"), str(r))
 r = run_check(10.7) if False else None
 reset_state()
 with um.patch.object(ds, "effective_trading_date",
-                     lambda now=None: {"date": "20261203", "market_status": "lunch"}), \
+                     lambda now=None: {"date": TODAY_STR, "market_status": "lunch"}), \
      um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": 10.7}}):
     r = tp.watch_check()
 check("非交易时段不触发", not r.get("alerts"), str(r))

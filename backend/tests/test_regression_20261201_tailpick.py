@@ -12,11 +12,14 @@ A. 个股优选过滤
   4) 成交额 <2 亿剔除
   5) ST / 退市 / 北交所剔除
   6) 信号排序：买进A > 抄底 > 买进B，当日信号 > 多日前
-  7) 数量 ≤4
+  7) 数量 ≤6
 B. 技术补位
-  8) 策略池不足 4 只时从 3-5% 档补位
+  8) 策略池不足 6 只时从 3-5% 核心档补位
   9) 补位池不含策略池已有代码
- 10) 3-5% 档之外的候选（如 6%）不进补位池
+ 10) 3-5% 档之外的候选（如 6%）不进默认核心补位池
+B2. 阶梯补位（2026-12-04）
+ 10a) 核心档不足时逐档放宽至 6 只，标注档位与负期望
+ 10b) 技术补位票不进低吸观察
 C. ETF 建议
  11) 持仓 & 现价<中轨 → review
  12) 资金分≥60 & 中轨上 & z20≤1.8 → buy
@@ -135,7 +138,7 @@ check("北交所剔除", "830001" not in codes)
 check("有效候选入选", {"600001", "600002", "600003"} <= set(codes), str(codes))
 check("排序：当日买进A 优先于多日前买进B",
       codes.index("600001") < codes.index("600003"), str(codes))
-check("≤4 只", len(strat[:tp.TAILPICK_N]) <= 4)
+check("≤6 只", tp.TAILPICK_N == 6 and len(strat[:tp.TAILPICK_N]) <= 6)
 
 # ----------------------------- B. 技术补位 -----------------------------
 print("\n[B] 技术补位")
@@ -168,6 +171,55 @@ try:
 finally:
     unpatch(p)
 check("exclude 生效", "600101" not in [x["code"] for x in tech2])
+
+# ----------------------------- B2. 阶梯补位至 6 只 -----------------------------
+print("\n[B2] 阶梯补位至 6 只（2026-12-04）")
+SPOT6 = pd.DataFrame({
+    "代码": ["sh600111", "sh600112", "sh600113", "sh600114", "sh600115", "sh600116"],
+    "名称": ["核心一", "放宽二", "放宽三", "高波四", "弱势五", "核心六"],
+    "最新价": [12.0, 8.0, 20.0, 15.0, 6.0, 30.0],
+    "涨跌幅": [3.5, 2.5, 6.0, 8.0, 1.5, 4.5],
+    "成交额": [6e8, 6e8, 6e8, 6e8, 6e8, 6e8],
+    "换手率": [5.0] * 6, "量比": [1.5] * 6,
+    "最高": [12.4, 8.3, 20.7, 15.5, 6.2, 30.9],
+})
+STRAT1 = [{"code": "600100", "name": "策略命中", "price": 10.0, "pct": 3.2,
+           "amount_yi": 8.0, "signal": "买进A", "pool": "strategy"}]
+p = [patch(ds, "stock_spot", lambda *a, **k: SPOT6),
+     patch(ds, "effective_trading_date", eff),
+     patch(tp, "strategy_candidates", lambda *a, **k: list(STRAT1)),
+     patch(tp, "hot_board_codes", lambda *a, **k: set()),
+     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {}),
+     patch(tp, "etf_advice", lambda *a, **k: {"buy": [], "dip": [], "review": []}),
+     patch(tp, "_trading", lambda *a, **k: False)]
+try:
+    r6 = tp.compose("尾盘")
+finally:
+    unpatch(p)
+codes6 = [x["code"] for x in r6["stocks"]]
+check("上限放大到 6 只", len(codes6) == 6, str(codes6))
+check("策略命中仍在首位", codes6[0] == "600100", str(codes6))
+check("核心档优先于放宽档",
+      codes6.index("600111") < codes6.index("600112") < codes6.index("600113") < codes6.index("600114"),
+      str(codes6))
+check("弱势档未越级插入", "600115" not in codes6, str(codes6))
+check("补位标注负期望", "负期望" in r6["tech_note"], r6["tech_note"])
+check("补位标注档位", "核心档2只" in r6["tech_note"] and "高波动档1只" in r6["tech_note"], r6["tech_note"])
+check("技术补位不进低吸观察",
+      tp.build_buy_watch([x for x in r6["stocks"] if x["pool"] == "technical"]) == [])
+
+p = [patch(ds, "stock_spot", lambda *a, **k: SPOT6.iloc[0:0]),
+     patch(ds, "effective_trading_date", eff),
+     patch(tp, "strategy_candidates", lambda *a, **k: []),
+     patch(tp, "hot_board_codes", lambda *a, **k: set()),
+     patch(tp, "yesterday_zt_streaks", lambda *a, **k: {}),
+     patch(tp, "etf_advice", lambda *a, **k: {"buy": [], "dip": [], "review": []}),
+     patch(tp, "_trading", lambda *a, **k: False)]
+try:
+    r_none = tp.compose("尾盘")
+finally:
+    unpatch(p)
+check("无候选且无 ETF 建议时不发空邮件", r_none is None)
 
 # ----------------------------- C. ETF 建议 -----------------------------
 print("\n[C] ETF 建议")

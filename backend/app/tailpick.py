@@ -57,8 +57,13 @@ PRICE_SOFT_MAX = 50.0     # 价格软上限（超出降权，不硬剔除）
 # 可买入涨幅上限：主板涨停 10%、20cm 板等效按主板口径（用户约束"涨太多不买"，
 # 20cm 板涨 12-15% 与主板涨停同等风险）。涨停附近（>9.5%）一律不买。
 PCT_BUY_MAX = 9.5
-TECH_PCT_LO, TECH_PCT_HI = 3.0, 5.0   # 技术补位档（回测最优非涨停档）
-TAILPICK_N = 4
+TECH_PCT_LO, TECH_PCT_HI = 3.0, 5.0   # 技术补位首选档（回测最优非涨停档）
+# 补位阶梯：首选 3-5% 不足时才用放宽档，全部标注负期望（仅观察，不作买入建议）
+TECH_BANDS: tuple[tuple[float, float, str], ...] = (
+    (3.0, 5.0, "核心"), (2.0, 3.0, "放宽"), (5.0, 7.0, "放宽"),
+    (7.0, 9.5, "高波动"), (0.0, 2.0, "弱势"),
+)
+TAILPICK_N = 6              # 用户要更多候选自行筛选（2026-12-04 从 4 放大到 6）
 
 SIGNAL_PRIORITY = {"鬼手买进A": 100, "鬼手抄底": 92, "鬼手买进B": 85}
 SIGNAL_LABEL = {"鬼手买进A": "买进A", "鬼手抄底": "抄底", "鬼手买进B": "买进B"}
@@ -259,8 +264,15 @@ def strategy_candidates(hot: set[str] | None = None,
 
 def technical_candidates(exclude: set[str], limit: int = 24,
                          hot: set[str] | None = None,
-                         yzt: dict[str, int] | None = None) -> list[dict[str, Any]]:
-    """技术补位池：裸 3-5% 档（回测最优非涨停档），必须标注负期望。"""
+                         yzt: dict[str, int] | None = None,
+                         bands: tuple[tuple[float, float, str], ...] | None = None
+                         ) -> list[dict[str, Any]]:
+    """技术补位池：按涨幅档阶梯取候选，必须标注负期望。
+
+    bands 默认仅核心 3-5% 档（回测最优非涨停档）；策略命中不足时调用方按需
+    放宽到 2-3/5-7/7-9.5/0-2% 档——后者回测期望更差，只作用户自行筛选的
+    观察池，绝不包装成买入建议。
+    """
     try:
         df = ds.stock_spot()
     except Exception as exc:  # noqa: BLE001
@@ -305,7 +317,12 @@ def technical_candidates(exclude: set[str], limit: int = 24,
         amt = _f(row.get(col["amount"])) or 0
         if not price or pct is None:
             continue
-        if not (TECH_PCT_LO <= pct < TECH_PCT_HI):   # 严格 3-5% 档（回测最优非涨停档）
+        band_priority, band_label = 99, "其他"
+        for bi, (lo, hi, label) in enumerate(bands or ((TECH_PCT_LO, TECH_PCT_HI, "核心"),)):
+            if lo <= pct < hi:
+                band_priority, band_label = bi, label
+                break
+        if band_priority == 99:
             continue
         if amt < MIN_AMOUNT:
             continue
@@ -321,16 +338,22 @@ def technical_candidates(exclude: set[str], limit: int = 24,
             "vr": _f(row.get(col["vr"])) if col["vr"] else None,
             "turnover": _f(row.get(col["turnover"])) if col["turnover"] else None,
             "signal": "技术补位", "days_ago": 0, "sig_score": 0,
-            "pool": "technical",
+            "pool": "technical", "band": band_label,
             "price_pen": max(0.0, price / PRICE_SOFT_MAX - 1),
             "hot_board": bool(hot) and code in hot,
             "yzt_streak": (yzt or {}).get(code),
         })
     for x in out:
         x["leader"] = leader_bonus(x["code"], x["pct"], x["amount_yi"], hot, yzt)
-    out.sort(key=lambda x: (x["leader"] + (min(x["vr"] or 1.0, 3.0)) * 4
-                            + (x["turnover"] or 0) * 0.5
-                            - x["price_pen"] * 12), reverse=True)
+    def tech_key(x: dict[str, Any]) -> tuple[float, float]:
+        band_idx = next((bi for bi, (lo, hi, _) in enumerate(
+                         bands or ((TECH_PCT_LO, TECH_PCT_HI, "核心"),))
+                         if lo <= x["pct"] < hi), 99)
+        score = (x["leader"] + min(x["vr"] or 1.0, 3.0) * 4
+                 + (x["turnover"] or 0) * 0.5 - x["price_pen"] * 12)
+        return band_idx, -score
+
+    out.sort(key=tech_key)   # 档位优先（核心在前），档内按龙头/量比/换手降序
     return out[:limit]
 
 
@@ -437,11 +460,26 @@ def compose(label: str) -> dict[str, Any] | None:
     picked = strat[:TAILPICK_N]
     tech_note = ""
     if len(picked) < TAILPICK_N:
-        tech = technical_candidates(exclude={x["code"] for x in picked}, hot=hot, yzt=yzt)
-        need = TAILPICK_N - len(picked)
-        picked += tech[:need]
-        if tech[:need]:
-            tech_note = f"\n（其中 {need} 只为技术补位：裸 3-5% 档无策略命中，回测 T+1 中位 -0.09%，仅作观察）"
+        # 阶梯补位：先 3-5% 核心档，不足再逐档放宽（期望更差），全部仅作观察。
+        # 用户要更多标的自行筛选；但绝不把负期望档包装成买入建议。
+        filled: list[str] = []
+        tech_total = 0
+        for lo, hi, label in TECH_BANDS:
+            need = TAILPICK_N - len(picked)
+            if need <= 0:
+                break
+            tech = technical_candidates(
+                exclude={x["code"] for x in picked}, hot=hot, yzt=yzt,
+                bands=((lo, hi, label),), limit=max(need, 24))
+            added = tech[:need]
+            if not added:
+                continue
+            picked += added
+            tech_total += len(added)
+            filled.append(f"{label}档{len(added)}只")
+        if filled:
+            tech_note = (f"\n（其中 {tech_total} 只为技术补位：{'/'.join(filled)}；"
+                         "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望，仅作观察）")
     etf = etf_advice()
     pre = _etf_pre() if _trading() else {"buy": [], "sell": [], "near": []}
     # 修复：无个股候选但 ETF 有建议时也要发——原来直接 return None 会把
@@ -512,7 +550,7 @@ def push(label: str = "尾盘") -> dict[str, Any]:
     if stocks:
         body += f"\n【个股优选（最多 {TAILPICK_N} 只）】{r['tech_note']}"
         for s in stocks:
-            pool_tag = "" if s["pool"] == "strategy" else "·技术补位"
+            pool_tag = "" if s["pool"] == "strategy" else f"·技术补位({s.get('band', '核心')}档)"
             lead = ""
             if s.get("hot_board"):
                 lead += "·热门题材"

@@ -1021,6 +1021,61 @@ def etf_refresh() -> dict[str, Any]:
     return ok(etfwatch.refresh())
 
 
+# ----------------------------- 买入日频率（回测基率速查） -----------------------------
+
+_buyday_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+
+@app.get("/api/stats/buydays")
+def stats_buydays() -> dict[str, Any]:
+    """16 个月回测的买入日频率基率：多少天有买入提醒、各档位质量。
+
+    让用户每天校准预期：绝大多数日子 14:40 沉默是正确行为，不是系统失灵。
+    """
+    import time as _t
+    if _t.time() - _buyday_cache["ts"] < 600 and _buyday_cache["data"]:
+        return ok(_buyday_cache["data"])
+    import numpy as np
+    from pathlib import Path as _P
+    f = _P(__file__).resolve().parent.parent / "backtests" / "two_entry_monthly_result.json"
+    if not f.exists():
+        return ok({"error": "回测归档不存在"})
+    import json as _json
+    try:
+        arch = _json.loads(f.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return ok({"error": str(exc)})
+    ent = [e for e in arch.get("entries", []) if e.get("r_a") is not None and e.get("hold_a", 0) > 0]
+    gate = arch.get("gate_days", [])
+    total = len(gate)
+    if total == 0:
+        return ok({"error": "归档为空"})
+    blocked = sum(1 for g in gate if g[2])
+    day_tier: dict[str, str] = {}
+    for e in ent:
+        day_tier.setdefault(e["date"], e.get("tier", ""))
+    trig_days = len(day_tier)
+    open_nosig = total - blocked - trig_days
+    tiers: dict[str, Any] = {}
+    for t, lab in (("full", "全仓档"), ("probe", "试错档")):
+        days = [d for d, t2 in day_tier.items() if t2 == t]
+        rs = [float(e["r_a"]) for e in ent if e["date"] in days]
+        w = [r for r in rs if r > 0]
+        l = [r for r in rs if r <= 0]
+        tiers[t] = {"label": lab, "days": len(days), "trades": len(rs),
+                    "win": round(float(np.mean([r > 0 for r in rs])) * 100, 1) if rs else None,
+                    "avg": round(float(np.mean(rs)), 2) if rs else None,
+                    "pl": round(float(np.mean(w)) / abs(float(np.mean(l))), 2) if w and l else None}
+    out = {"total_days": total,
+           "blocked_days": blocked, "blocked_pct": round(blocked / total * 100, 1),
+           "open_nosig": open_nosig, "trigger_days": trig_days,
+           "trigger_pct": round(trig_days / total * 100, 1),
+           "tiers": tiers,
+           "note": "回测基率：绝大多数日子 14:40 沉默是正确行为；全仓档日才是高胜率主力日"}
+    _buyday_cache["ts"] = _t.time()
+    _buyday_cache["data"] = out
+    return ok(out)
+
+
 # ----------------------------- 情绪面板 -----------------------------
 
 @app.get("/api/sentiment/panel")

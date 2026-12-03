@@ -1139,7 +1139,9 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
 _intraday_alerted: set[str] = set()
 _intraday_date: str | None = None
 _EM_SPOT_FAIL_UNTIL = 0.0                # 东财全市场快照负缓存（monotonic 时点）
-_intraday_peak: dict[str, float] = {}   # code -> 当日盘中最高价（保护类预警的峰值锚点）
+_intraday_peak: dict[str, float] = {}
+_alert_buffer: list[dict[str, Any]] = []  # 碎片预警缓冲（合并推送降噪）
+_buffer_since: float | None = None
 _vwap_side: dict[str, str] = {}          # code -> above/at/below（分时均线攻防状态）
 _spot_fail_streak = 0                    # 行情源连续失败轮数（降级自愈告警用）
 _degrade_alerted_date: str | None = None
@@ -1181,7 +1183,7 @@ def intraday_check() -> dict[str, Any]:
     - 买入预警：未持仓标的盘中触及突破位（现价 ≥ 上轨×99.5%）——当日买入 T+1 次日起可卖。
     每标的每方向每日至多一次（防刷屏）； Bands 锚定昨日收盘，与 freeze_intraday 同口径。
     """
-    global _intraday_date
+    global _intraday_date, _intraday_peak, _vwap_side
     cfg = load_config()
     ec = cfg.etf
     today_raw = str(ds.effective_trading_date()["date"])
@@ -1339,18 +1341,30 @@ def intraday_check() -> dict[str, Any]:
                            "note": f"盘中触及突破位{up:.3f}；若收盘确认（≥上轨）次日执行买入"})
     if dirty:
         _persist_state(state)
-    if alerts and push_notify_enabled(cfg):
-        title = f"【ETF 盘中预警】{datetime.now().strftime('%H:%M')} {len(alerts)} 条（预警≠确认，收盘复核为准）"
-        body = ""
-        for a in alerts:
-            body += (f"\n- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜阈值{a['line']}｜{a['note']}")
-        body += "\n\n执行纪律不变：以 15:20 收盘复核为准，T+1 次日执行。"
-        try:
-            notifications.add(title, body, [], kind="etf")
-            if cfg.notification:
-                notifier.broadcast(cfg.notification, title, body, [])
-        except Exception as exc:  # noqa: BLE001
-            print(f"[etfwatch] 盘中预警推送失败: {exc}")
+    # ===== 推送降噪合并：碎片预警进缓冲，满 3 条或距首条 15 分钟才合并推送一条 =====
+    global _alert_buffer, _buffer_since
+    if alerts:
+        _alert_buffer.extend(alerts)
+        now_s = datetime.now().timestamp()
+        if _buffer_since is None:
+            _buffer_since = now_s
+        due = len(_alert_buffer) >= 3 or (now_s - _buffer_since) >= 15 * 60
+        if due and push_notify_enabled(cfg):
+            batch = _alert_buffer[:]
+            _alert_buffer.clear()
+            _buffer_since = None
+            title = (f"【ETF 盘中预警·合并】{datetime.now().strftime('%H:%M')} "
+                     f"{len(batch)} 条（预警≠确认，收盘复核为准）")
+            body = ""
+            for a in batch:
+                body += (f"\n- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜阈值{a['line']}｜{a['note']}")
+            body += "\n\n执行纪律不变：以 15:20 收盘复核为准，T+1 次日执行。"
+            try:
+                notifications.add(title, body, [], kind="etf")
+                if cfg.notification:
+                    notifier.broadcast(cfg.notification, title, body, [])
+            except Exception as exc:  # noqa: BLE001
+                print(f"[etfwatch] 盘中预警推送失败: {exc}")
     return {"success": True, "date": today, "alerts": alerts, "checked": len(_pool_codes())}
 
 
