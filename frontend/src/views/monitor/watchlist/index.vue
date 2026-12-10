@@ -76,8 +76,13 @@
             <div class="stock-name font-medium" @click="openDetail(row)">
               {{ row.name }}
               <ElTag v-if="isHeld(row)" type="danger" size="small" effect="plain">持有</ElTag>
-              <ElTag v-if="isHeld(row) && heldCosts[row.code] && row.price" type="danger" size="small" effect="plain">
-                {{(row.price - heldCosts[row.code]) / heldCosts[row.code] * 100 >= 0 ? '+' : ''}}{{((row.price - heldCosts[row.code]) / heldCosts[row.code] * 100).toFixed(1)}}%
+              <ElTag
+                v-if="isHeld(row) && heldPnlPct(row) != null"
+                :type="heldPnlType(row)"
+                size="small"
+                effect="plain"
+              >
+                {{ heldPnlText(row) }}
               </ElTag>
             </div>
             <div class="text-xs text-gray-400">{{ row.code }} · {{ row.date || '--' }}</div>
@@ -334,6 +339,20 @@ const formatChange = (v: number | null) =>
   v == null ? '--' : `${v >= 0 ? '+' : ''}${v}%`
 
 const isHeld = (row: WatchlistRow) => heldCodes.value.includes(row.code)
+// 持仓盈亏展示：无成本/无现价时不渲染标签；盈红亏绿（A股惯例）
+// 入参 any：ElTable 插槽行是 DefaultRow，全文件既有 isHeld(row) 调用同一约束（vue-tsc 基线报错不新增）
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const heldPnlPct = (row: any): number | null => {
+  const cost = heldCosts.value[row?.code]
+  if (!cost || !row?.price) return null
+  return ((row.price - cost) / cost) * 100
+}
+const heldPnlText = (row: any): string => {
+  const v = heldPnlPct(row)
+  return v == null ? '' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`
+}
+const heldPnlType = (row: any): 'danger' | 'success' =>
+  (heldPnlPct(row) ?? 0) >= 0 ? 'danger' : 'success'
 const isFirst = (row: WatchlistRow) => rows.value[0]?.code === row.code
 const isLast = (row: WatchlistRow) => rows.value[rows.value.length - 1]?.code === row.code
 
