@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from pathlib import Path
@@ -529,6 +530,15 @@ def _oversold_job() -> None:
         print(f"[scheduler] 超跌反转提醒失败: {exc}")
 
 
+def _pct_str(v: Any) -> str:
+    """换手/量能展示：None/NaN/inf 一律 '--'，绝不让 nan 进邮件（2026-12-11 修复）。"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "--"
+    return "--" if (math.isnan(f) or math.isinf(f)) else (f"{round(f, 2):g}")
+
+
 def _lanban_evening_job() -> None:
     """盘后烂板接力候选（15:25）：等收盘数据刷新完成后发送次日接力名单+接力确认价。"""
     try:
@@ -555,14 +565,14 @@ def _lanban_evening_job() -> None:
             tag = "⭐二进三" if c["streak"] == 2 else ("⭐三进四" if c["streak"] == 3 else f"{c['streak']}板")
             grade, cond = lanban.seal_note(c)
             lines.append(f"- {tag} {c['name']}({c['code']}) {c['industry']}｜昨收{c['t1_close']}"
-                         f"｜确认价 {c['limit_px']}｜量能{c['vol_ratio_1d']}倍"
-                         f"｜换手{c.get('turnover_pct') if c.get('turnover_pct') is not None else '--'}%"
+                         f"｜确认价 {c['limit_px']}｜量能{_pct_str(c.get('vol_ratio_1d'))}倍"
+                         f"｜换手{_pct_str(c.get('turnover_pct'))}%"
                          f"｜封板确定性【{grade}】")
             rows.append({"strategy": "烂板接力", "stage": "watch", "stage_label": tag,
                          "code": c["code"], "name": c["name"], "price": c["t1_close"],
                          "change_pct": 0,
                          "reasons": [f"确认价{c['limit_px']}（触及=封板接力）",
-                                     f"量能{c['vol_ratio_1d']}倍·换手{c.get('turnover_pct')}%",
+                                     f"量能{_pct_str(c.get('vol_ratio_1d'))}倍·换手{_pct_str(c.get('turnover_pct'))}%",
                                      f"封板确定性{grade}", f"行业{c['industry']}"]})
         lines.append("\n纪律（5 年打板回测口径）：明日竞价高开≥5% 才考虑（缩量锁仓板炸板率 25.5%、"
                      "打板期望 +0.9%、胜率 61%）；高开 2~7% 是鸡肋区（期望 -3.0~-3.8%），不碰；"

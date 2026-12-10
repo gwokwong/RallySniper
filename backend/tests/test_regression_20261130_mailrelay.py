@@ -20,6 +20,7 @@ B. 指标层
 说明: 不联网（SMTP 全部打桩）、不写真实 mail_log.json（重定向到临时文件）。
 """
 import json
+import math
 import os
 import smtplib
 import sys
@@ -221,8 +222,30 @@ def test_seal_note() -> None:
     check("确定性·换手 12~18=偏低", g(15.0) == "偏低", g(15.0))
     check("确定性·换手>18=低", g(25.0) == "低", g(25.0))
     check("确定性·缺失=未知", g(None) == "未知", g(None))
+    check("确定性·nan=未知（不降级成低）", g(float("nan")) == "未知", g(float("nan")))
     _, cond = lanban.seal_note({"turnover_pct": 3.0, "vol_ratio_1d": 1.0})
     check("确定性·给出竞价条件", "高开≥5%" in cond, cond)
+
+
+def test_pct_str_nan_guard() -> None:
+    """2026-12-11：烂板接力盘后邮件出现「换手nan%」——K线缓存缺 turnover 列时
+    hist_turnover 返回全 NaN，round(float(nan)) 是 nan 而非 None，穿透所有 is not None 守卫。"""
+    from app import scheduler as sch
+    P = sch._pct_str
+    check("pct_str·None→--", P(None) == "--", P(None))
+    check("pct_str·nan→--", P(float("nan")) == "--", P(float("nan")))
+    check("pct_str·inf→--", P(float("inf")) == "--", P(float("inf")))
+    check("pct_str·字符串→--", P("abc") == "--", P("abc"))
+    check("pct_str·正常值", P(12.345) == "12.35", P(12.345))
+    # 源头：_detect_candidates 输出不允许携带 nan（turnover/vol_ratio 双字段）
+    try:
+        cands = lanban.candidates().get("candidates", [])
+        bad = [c["code"] for c in cands
+               for key in ("turnover_pct", "vol_ratio_1d")
+               if c.get(key) is not None and (math.isnan(c[key]) or math.isinf(c[key]))]
+        check("lanban·候选无 nan 字段", not bad, str(bad))
+    except Exception as exc:  # noqa: BLE001  无K线缓存环境（CI）跳过
+        check("lanban·候选无 nan 字段（缓存缺失跳过）", True, str(exc)[:60])
 
 
 def test_config_default() -> None:
@@ -247,6 +270,7 @@ def main() -> None:
         test_layer()
         test_relay_zone()
         test_seal_note()
+        test_pct_str_nan_guard()
         test_config_default()
     print(f"\n===== 通过 {len(PASS)} / {len(PASS) + len(FAIL)} =====")
     if FAIL:

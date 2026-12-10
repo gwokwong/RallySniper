@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import math
 import threading
 from collections import Counter
 from typing import Any
@@ -92,6 +93,14 @@ def _detect_candidates(date: str) -> list[dict[str, Any]]:
         if not (float(v.iloc[j]) >= 1.5 * max(v_ma5, 1)):
             continue  # 未放量（规则3/4）
         relay_px = round(float(c.iloc[j]) * (1 + th / 100), 2)  # 接力日涨停价=昨收×1.1
+        def _to_or_none(val: Any) -> float | None:
+            """NaN/inf → None（换手列缺失时 hist_turnover 返回全 NaN，不能让 nan 穿透守卫）。"""
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return None
+            return None if (math.isnan(f) or math.isinf(f)) else round(f, 2)
+
         out.append({
             "code": code, "name": nm or code,
             "industry": imap.get(code, "--"),
@@ -99,8 +108,8 @@ def _detect_candidates(date: str) -> list[dict[str, Any]]:
             "limit_px": limit_px,             # T-1 板的涨停价（昨日触板位，内部用）
             "relay_px": relay_px,             # 今日接力确认价（触及=今日封板）
             "t1_close": round(float(c.iloc[j]), 2),
-            "turnover_pct": round(float(hist_turnover(df).iloc[j]), 2) if len(hist_turnover(df)) > j else None,
-            "vol_ratio_1d": round(float(v.iloc[j]) / max(v_ma5, 1), 2),
+            "turnover_pct": _to_or_none(hist_turnover(df).iloc[j]) if len(hist_turnover(df)) > j else None,
+            "vol_ratio_1d": _to_or_none(float(v.iloc[j]) / max(v_ma5, 1)),
             "date": date,
         })
     out.sort(key=lambda x: (-x["streak"], -x.get("vol_ratio_1d", 0)))
@@ -124,13 +133,17 @@ def seal_note(c: dict[str, Any]) -> tuple[str, str]:
     """
     to = c.get("turnover_pct")
     vr = c.get("vol_ratio_1d")
-    if to is None:
+    try:
+        to_f = float(to) if to is not None else None
+    except (TypeError, ValueError):
+        to_f = None
+    if to_f is None or math.isnan(to_f) or math.isinf(to_f):
         grade = "未知"
-    elif to < 5:
+    elif to_f < 5:
         grade = "高"
-    elif to <= 12:
+    elif to_f <= 12:
         grade = "中"
-    elif to <= 18:
+    elif to_f <= 18:
         grade = "偏低"
     else:
         grade = "低"
