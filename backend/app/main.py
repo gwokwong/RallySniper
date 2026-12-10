@@ -1095,6 +1095,18 @@ def tailpick_latest(refresh: bool = False) -> dict[str, Any]:
     return ok(tailpick.latest() or {"date": None, "stocks": [], "etf": {"buy": [], "dip": [], "review": []}})
 
 
+@app.get("/api/duanban")
+def duanban_latest(push: bool = False) -> dict[str, Any]:
+    """断板弱转强：昨日连板≥2断板票名单 + 次日竞价高开分层。
+
+    push=true 手动触发竞价扫描（默认 false 防重复推送；9:27 定时任务自动推）。
+    """
+    from . import duanbanwatch
+    if push:
+        return ok(duanbanwatch.auction_check(push=True))
+    return ok(duanbanwatch.latest() or {"date": None, "items": []})
+
+
 # ----------------------------- 竞价承接 -----------------------------
 
 @app.get("/api/auction/latest")

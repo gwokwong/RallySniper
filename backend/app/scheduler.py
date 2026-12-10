@@ -831,6 +831,30 @@ def _tailpick_watch_job() -> None:
         print(f"[scheduler] 低吸提醒失败: {exc}")
 
 
+def _duanban_refresh_job() -> None:
+    """断板登记（15:30 盘后）：昨日涨停池连板≥2 ∩ 今日未封板 → 落盘观察名单。"""
+    try:
+        from . import duanbanwatch
+        r = duanbanwatch.refresh()
+        if r.get("success"):
+            print(f"[scheduler] 断板登记: {r.get('kept')}/{r.get('total')} 只")
+        else:
+            print(f"[scheduler] 断板登记: {r.get('reason')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 断板登记失败: {exc}")
+
+
+def _duanban_auction_job() -> None:
+    """断板弱转强（9:27 竞价）：昨日断板票竞价高开分层（秒板档/主档/观察）。"""
+    try:
+        from . import duanbanwatch
+        r = duanbanwatch.auction_check()
+        if r.get("alerts"):
+            print(f"[scheduler] 断板弱转强: {len(r['alerts'])} 条")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 断板弱转强失败: {exc}")
+
+
 def _auction_job() -> None:
     """竞价承接扫描（9:26，集合竞价后开盘前）：持仓/标的池/ETF 量价分层处置指引。"""
     try:
@@ -1462,6 +1486,17 @@ def start() -> dict[str, Any]:
                     trigger=IntervalTrigger(minutes=1, timezone="Asia/Shanghai"),
                     id="tailpick_watch", max_instances=1, coalesce=True,
                 )
+        if getattr(cfg.scan, "duanban_watch_enabled", True):
+            _scheduler.add_job(
+                _duanban_refresh_job,
+                trigger=CronTrigger(hour=15, minute=30, timezone="Asia/Shanghai"),
+                id="duanban_refresh", max_instances=1, coalesce=True,
+            )
+            _scheduler.add_job(
+                _duanban_auction_job,
+                trigger=CronTrigger(hour=9, minute=27, timezone="Asia/Shanghai"),
+                id="duanban_auction", max_instances=1, coalesce=True,
+            )
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")
         _scheduler.add_job(
             _daily_check_job,
@@ -1710,6 +1745,20 @@ def refresh() -> dict[str, Any]:
                     trigger=IntervalTrigger(minutes=1, timezone="Asia/Shanghai"),
                     id="tailpick_watch", max_instances=1, coalesce=True,
                 )
+        if getattr(cfg.scan, "duanban_watch_enabled", True):
+            for jid in ("duanban_refresh", "duanban_auction"):
+                if _scheduler.get_job(jid):
+                    _scheduler.remove_job(jid)
+            _scheduler.add_job(
+                _duanban_refresh_job,
+                trigger=CronTrigger(hour=15, minute=30, timezone="Asia/Shanghai"),
+                id="duanban_refresh", max_instances=1, coalesce=True,
+            )
+            _scheduler.add_job(
+                _duanban_auction_job,
+                trigger=CronTrigger(hour=9, minute=27, timezone="Asia/Shanghai"),
+                id="duanban_auction", max_instances=1, coalesce=True,
+            )
         if _scheduler.get_job("daily_check"):
             _scheduler.remove_job("daily_check")
         dc_h, dc_m = cfg.scan.daily_check_time.split(":")
