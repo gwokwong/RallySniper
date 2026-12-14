@@ -11,6 +11,7 @@ import time
 from collections import deque
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -62,7 +63,7 @@ _scheduler_lock = threading.Lock()
 def scan_once(cfg: AppConfig | None = None, push: bool = True) -> dict[str, Any]:
     """执行一次主升浪扫描。返回本次扫描摘要。"""
     cfg = cfg or load_config()
-    started = datetime.now()
+    started = datetime.now(ZoneInfo("Asia/Shanghai"))
     try:
         # 默认冷却用 scan 配置；兼容旧配置缺失时回退 24h
         cooldown = getattr(cfg.scan, "cooldown_seconds", 86400)
@@ -92,26 +93,6 @@ def scan_once(cfg: AppConfig | None = None, push: bool = True) -> dict[str, Any]
             )
         ]
 
-    # 实时行情覆盖：盘中日K可能缺当日行（数据源限流等），信号价会显示成昨收——
-    # 用实时快照覆盖 现价/涨跌幅，并注明信号按上一交易日收盘确认
-    try:
-        _codes = sorted({s.get("code") for s in fresh if s.get("code")})
-        _quotes = ds.spot_quote_map(_codes) if _codes else {}
-        for s in fresh:
-            q = _quotes.get(s.get("code")) or {}
-            if not q:
-                continue
-            sig_price = s.get("price")
-            pre = q.get("pre_close")
-            if sig_price and pre and abs(float(sig_price) - float(pre)) < 0.005:
-                s["reasons"] = list(s.get("reasons") or []) + [
-                    "信号按上一交易日收盘确认；现价为实时行情"]
-            if q.get("price") is not None:
-                s["price"] = q["price"]
-            if q.get("change_pct") is not None:
-                s["change_pct"] = float(q["change_pct"])
-    except Exception:  # noqa: BLE001
-        pass
     # 同票「买点+危险」并存：反转首日均线未修复属常见，缓和非离场表述
     _up_codes = {s.get("code") for s in fresh
                  if s.get("stage") == "trigger" and s.get("direction") != "down"}

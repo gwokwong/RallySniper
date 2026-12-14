@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Bell, Timer, Plus } from '@element-plus/icons-vue'
 import { monitorApi, type MarketSignal } from '@/api/monitor'
@@ -91,19 +91,23 @@ const fmtMoney = (v: number | null | undefined) => {
   return `${s}${a.toFixed(0)}`
 }
 
+let requestId = 0
 async function loadData() {
+  const id = ++requestId
   try {
-    const [sigRes, statusRes, watchRes] = await Promise.all([
-      monitorApi.marketSignals(),
-      monitorApi.marketScanStatus(),
-      monitorApi.watchlistCodes()
-    ])
-    signals.value = sigRes?.signals || []
+    const sigRes = await monitorApi.marketSignals()
+    if (id !== requestId) return
     snapshot.value = sigRes?.snapshot || {}
+    const day = (date?: string) => String(date || '').replaceAll('-', '').slice(0, 8)
+    const target = day(snapshot.value.scan_date)
+    signals.value = (sigRes?.signals || []).filter(s => target && day(s.date) === target)
     lastInfo.value = sigRes?.last || null
-    status.value = statusRes || {}
-    watchCodes.value = watchRes?.codes || []
-  } catch { /* 请求层已提示 */ }
+  } catch {
+    if (id !== requestId) return
+    signals.value = []
+    snapshot.value = { note: '信号读取失败，请稍后重试' }
+    lastInfo.value = null
+  }
 }
 
 async function scanNow(push = false) {
@@ -111,20 +115,24 @@ async function scanNow(push = false) {
   else loading.value = true
   try {
     const res = await monitorApi.marketScan(push)
+    await loadData()
     if (res?.success === false) {
       ElMessage.warning(res?.error || '扫描未完成')
       return
     }
-    await loadData()
     const dateTip = res.scan_date_label ? `${res.scan_date_label} ` : ''
-    if (push) {
+    if (res.paused_by_regime || res.paused_by_ignition) {
+      ElMessage.info(res.note)
+    } else if (push) {
       ElMessage.success(
         `${dateTip}推送完成：放量启动 ${res.trigger_count || 0} / 观察中 ${res.watch_count || 0}，邮件已发 ${res.pushed_channels || 0} 个渠道`
       )
     } else {
       ElMessage.success(`${dateTip}扫描完成：候选 ${res.candidates || 0} 只，命中 ${res.signal_count || 0} 只，耗时 ${res.duration || 0}s`)
     }
-  } catch { /* 请求层已提示 */ } finally {
+  } catch {
+    await loadData()
+  } finally {
     loading.value = false
     pushing.value = false
   }
@@ -148,7 +156,22 @@ async function addToWatchlist(code?: string) {
   }
 }
 
-onMounted(loadData)
+let timer: ReturnType<typeof setInterval> | undefined
+function start() {
+  if (timer) return
+  loadData()
+  monitorApi.marketScanStatus().then(res => { status.value = res || {} }).catch(() => {})
+  monitorApi.watchlistCodes().then(res => { watchCodes.value = res?.codes || [] }).catch(() => {})
+  timer = setInterval(loadData, 30000)
+}
+function stop() {
+  clearInterval(timer)
+  timer = undefined
+}
+onMounted(start)
+onActivated(start)
+onDeactivated(stop)
+onUnmounted(stop)
 </script>
 
 <template>
@@ -327,7 +350,12 @@ onMounted(loadData)
     <ElCard shadow="never">
       <template #header>
         <div class="flex items-center justify-between">
-          <span class="font-semibold">命中信号（{{ rows.length }} 只）</span>
+          <div>
+            <span class="font-semibold">命中信号（{{ rows.length }} 只）</span>
+            <span class="ml-2 text-sm text-gray-500">{{ snapshot.scan_date_label || '待扫描' }}
+              <template v-if="snapshot.last_scan"> · {{ snapshot.last_scan.slice(11, 19) }} 扫描快照</template>
+            </span>
+          </div>
           <ElRadioGroup v-model="activeTab" size="small">
             <ElRadioButton value="all">全部</ElRadioButton>
             <ElRadioButton value="trigger">放量启动</ElRadioButton>
@@ -335,7 +363,9 @@ onMounted(loadData)
           </ElRadioGroup>
         </div>
       </template>
-      <ElTable :data="rows" stripe size="small" v-loading="loading" empty-text="当前无命中信号（可点「立即扫描」或调整筛选条件）">
+      <p v-if="snapshot.note && signals.length" class="text-sm text-amber-600 mb-2">{{ snapshot.note }}</p>
+      <ElTable :data="rows" stripe size="small" v-loading="loading || pushing"
+               :empty-text="(!signals.length && snapshot.note) || '当前无命中信号（可点「立即扫描」或调整筛选条件）'">
         <ElTableColumn label="阶段" width="100">
           <template #default="{ row }">
             <ElTag :type="row.stage === 'trigger' ? 'danger' : 'warning'" size="small" effect="dark">
@@ -361,10 +391,10 @@ onMounted(loadData)
           </template>
         </ElTableColumn>
         <ElTableColumn label="代码" prop="code" width="90" />
-        <ElTableColumn label="现价" width="80" align="right">
+        <ElTableColumn label="扫描价" width="80" align="right">
           <template #default="{ row }">{{ row.price }}</template>
         </ElTableColumn>
-        <ElTableColumn label="涨跌幅" width="90" align="right">
+        <ElTableColumn label="扫描涨跌幅" width="105" align="right">
           <template #default="{ row }">
             <span :style="{ color: changeColor(row.change_pct) }">{{ fmtChange(row.change_pct) }}</span>
           </template>
@@ -421,7 +451,7 @@ onMounted(loadData)
         </ElTableColumn>
       </ElTable>
       <p class="text-xs text-gray-400 mt-3">
-        数据说明：基于 AKShare 公开日 K 数据计算，盘中为近似值；量比 = 当日量 / 前 5 日均量；资金流来自同花顺。红涨绿跌。
+        数据说明：价格和涨跌幅为扫描时快照，盘中用当日报价和昨收计算；量比 = 当日量 / 前 5 日均量；资金流来自同花顺。红涨绿跌。
       </p>
     </ElCard>
   </div>

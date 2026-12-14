@@ -10,7 +10,7 @@ import threading
 from datetime import datetime
 from typing import Any
 
-from . import datasource as ds, mainwave, scanstore
+from . import datasource as ds, scanstore
 
 
 class YesterdayState:
@@ -87,17 +87,16 @@ def classify(code: str, name: str, prev: dict[str, Any],
     if pct is None or price is None or not pre:
         return "无行情", "行情接口暂不可用"
 
-    threshold = mainwave._limit_up_threshold(code, name)
-    limit_price = pre * (1 + threshold / 100)
-    touched = bool(high and high >= limit_price * 0.999)
-    sealed = bool(high and price >= high * 0.995 and pct >= threshold - 0.4)
+    limit_price = ds.limit_price(code, pre)
+    touched = high == limit_price
+    sealed = touched and price == limit_price
     streak = int(prev.get("streak") or 1)
 
     if sealed:
         return "连板", f"昨日{streak}连板，今日继续封板（约{streak + 1}板）"
     if touched:
         return "炸板", f"盘中触及涨停价{limit_price:.2f}但未能封住"
-    if pct <= -threshold + 0.4:
+    if price == ds.limit_price(code, pre, down=True):
         return "跌停", "昨日涨停今日跌停，情绪反转"
     if op and pre and op < pre * 0.99 and pct < 0:
         return "低开低走", f"低开{(op / pre - 1) * 100:+.1f}%后继续下挫"
@@ -128,7 +127,9 @@ def scan_yesterday(source: str = "手动刷新") -> dict[str, Any]:
         pool = ds.limit_up_pool_detail(base_date)
         if not pool:
             return {"success": False, "error": f"{base_date} 涨停池数据不可用（数据源限流），稍后重试"}
-        quotes = ds.spot_quote_map([p["code"] for p in pool])
+        quotes = ds.fresh_quote_map([p["code"] for p in pool], observe_date)
+        if not quotes:
+            return {"success": False, "error": f"{observe_date} 缺少有效行情，暂停推送"}
         rows: list[dict[str, Any]] = []
         for p in pool:
             code = p["code"]
@@ -144,7 +145,7 @@ def scan_yesterday(source: str = "手动刷新") -> dict[str, Any]:
                 "prev_streak": int(p.get("streak") or 1),
                 "category": category,
                 "note": note,
-                "price": _num(q.get("price")),
+                "price": _num(q.get("price")), "quote_time": q.get("quote_time"),
                 "change_pct": _num(q.get("change_pct")),
                 "open_pct": round((op / pre - 1) * 100, 2) if op and pre else None,
                 "high_pct": round(((_num(q.get("high")) or 0) / pre - 1) * 100, 2)
@@ -209,13 +210,10 @@ def latest_snapshot() -> dict[str, Any]:
     return state.snapshot()
 
 
-def brief_lines() -> tuple[str, str, list[dict[str, Any]]]:
-    """生成简报标题/正文/邮件表格行。"""
-    with state._lock:
-        rows = list(state.rows)
-        summary = dict(state.summary)
-        base_label = state.base_label or state.trade_date or "--"
-        observe_label = state.observe_label or "--"
+def brief_lines(result: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
+    """直接使用本次扫描结果，避免并发扫描覆盖推送数据。"""
+    rows, summary = result["rows"], result["summary"]
+    base_label, observe_label = result["base_label"], result["observe_label"]
     parts = [f"{k} {v}只" for k, v in summary.items() if v]
     title = f"【昨日涨停跟进】{base_label} 封板股在 {observe_label} 的表现：" + (" / ".join(parts) or "无数据")
     body = (
@@ -230,7 +228,7 @@ def brief_lines() -> tuple[str, str, list[dict[str, Any]]]:
         "stage_label": r["category"],
         "direction": "down" if (r["change_pct"] or 0) < 0 else "up",
         "price": r["price"] or "--",
-        "change_pct": r["change_pct"] or 0,
+        "change_pct": r["change_pct"], "quote_time": r.get("quote_time"),
         "volume_ratio": r["volume_ratio"],
         "turnover": r["turnover"],
         "net_inflow": None,

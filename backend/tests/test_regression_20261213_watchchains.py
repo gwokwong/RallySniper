@@ -34,7 +34,7 @@ class WatchChains(unittest.TestCase):
         self.addCleanup(self.stack.close)
         for obj, key, value in (
             (tp, "WATCH_FILE", self.path / "watch.json"), (tp, "datetime", Clock),
-            (pw, "datetime", Clock), (tp, "load_config", lambda: self.cfg),
+            (ds, "datetime", Clock), (pw, "datetime", Clock), (tp, "load_config", lambda: self.cfg),
             (pw, "load_config", lambda: self.cfg), (pw, "state", pw.PatternState()),
             (ds, "effective_trading_date", lambda: {"date": Clock.current.strftime("%Y%m%d"), "market_status": "trading"}),
             (ds, "market_status", lambda: {"status": "trading"}),

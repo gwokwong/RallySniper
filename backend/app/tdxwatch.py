@@ -137,7 +137,6 @@ def scan_day(date: str) -> list[dict[str, Any]]:
     dates = rp.trading_dates()
     if date not in dates:
         return []
-    j = dates.index(date)
     bars = rp._load_bars()
     names = {}
     try:
@@ -152,8 +151,11 @@ def scan_day(date: str) -> list[dict[str, Any]]:
         nm = str(names.get(code, ""))
         if "ST" in nm.upper() or "退" in nm or len(df) < 45:
             continue
-        if str(df["date"].iloc[-1])[:10] < date:
-            continue  # 当日停牌
+        # 停牌或上市较晚时，个股行号与全市场交易日序号不同。
+        days = df["date"].astype(str).str[:10]
+        j = days.searchsorted(date)
+        if j == len(days) or days.iloc[j] != date:
+            continue
         try:
             sigs = _compute_signals(df)
         except Exception:  # noqa: BLE001

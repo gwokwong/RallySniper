@@ -66,7 +66,7 @@ def _detect_candidates(date: str) -> list[dict[str, Any]]:
         v = df["volume"].astype(float)
         p = df["pct_change"].astype(float)
         n = len(dt:=[str(x)[:10] for x in df["date"]])
-        if n < 25 or dt[-1] < date:
+        if n < 25 or dt[-1] != date:
             continue  # 停牌/数据陈旧
         th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
         sealed = (p >= th) & (c >= h * 0.995)
@@ -92,7 +92,7 @@ def _detect_candidates(date: str) -> list[dict[str, Any]]:
         v_ma5 = float(v.rolling(5).mean().iloc[j - 1]) if j >= 5 else 0
         if not (float(v.iloc[j]) >= 1.5 * max(v_ma5, 1)):
             continue  # 未放量（规则3/4）
-        relay_px = round(float(c.iloc[j]) * (1 + th / 100), 2)  # 接力日涨停价=昨收×1.1
+        relay_px = ds.limit_price(code, float(c.iloc[j]))
         def _to_or_none(val: Any) -> float | None:
             """NaN/inf → None（换手列缺失时 hist_turnover 返回全 NaN，不能让 nan 穿透守卫）。"""
             try:
@@ -107,7 +107,7 @@ def _detect_candidates(date: str) -> list[dict[str, Any]]:
             "streak": run,                    # T-1 收盘连板高度（2=二进三候选）
             "limit_px": limit_px,             # T-1 板的涨停价（昨日触板位，内部用）
             "relay_px": relay_px,             # 今日接力确认价（触及=今日封板）
-            "t1_close": round(float(c.iloc[j]), 2),
+            "t1_close": round(float(c.iloc[j]), 2), "change_pct": _to_or_none(p.iloc[j]),
             "turnover_pct": _to_or_none(hist_turnover(df).iloc[j]) if len(hist_turnover(df)) > j else None,
             "vol_ratio_1d": _to_or_none(float(v.iloc[j]) / max(v_ma5, 1)),
             "date": date,

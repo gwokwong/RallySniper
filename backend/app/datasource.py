@@ -12,9 +12,11 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from datetime import datetime, date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -431,6 +433,78 @@ def spot_quote_map(codes: list[str] | set[str] | None = None,
     return out
 
 
+def limit_price(code: str, pre_close: float, *, down: bool = False) -> float:
+    """常规限价交易日的参考价，策略识别用的近似涨幅阈值不能当作价格。"""
+    rate = 30 if code.startswith(("4", "8", "92")) else 20 if code.startswith(("30", "68")) else 10
+    factor = 100 - rate if down else 100 + rate
+    return float((Decimal(str(pre_close)) * factor / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def fresh_quote_map(codes, target: str | None = None, *, auction: bool = False) -> dict[str, dict[str, Any]]:
+    """提醒用报价。盘中沿用 90 秒窗口，午休、盘后和竞价分别校验对应场次。"""
+    if not codes:
+        return {}
+    return validated_quotes(spot_quote_map(codes), target, auction=auction)
+
+
+def validated_quotes(quotes: dict, target: str | None = None, *, auction: bool = False) -> dict:
+    now = datetime.now(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+    today = now.strftime("%Y%m%d")
+    day = (target or today).replace("-", "")
+    out = {}
+    for code, q in quotes.items():
+        if not isinstance(q, dict):
+            continue
+        stamp = str(q.get("quote_time") or "")
+        if len(stamp) != 14 or stamp[:8] != day or not stamp.isdigit():
+            continue
+        try:
+            at = datetime.strptime(stamp, "%Y%m%d%H%M%S")
+            price = float(q.get("open" if auction else "price"))
+            pre = float(q.get("pre_close"))
+        except (ValueError, TypeError):
+            continue
+        if at > now or not (0 < price < math.inf and 0 < pre < math.inf):
+            continue
+        hm = stamp[8:12]
+        if auction:
+            if day != today or not "0925" <= hm < "0930":
+                continue
+        elif day < today or now.hour >= 15:
+            if hm < "1500":
+                continue
+        elif "1130" <= now.strftime("%H%M") < "1300":
+            if hm < "1129":
+                continue
+        elif hm < ("1300" if now.hour >= 13 else "0930") or (now - at).total_seconds() > 90:
+            continue
+        out[code] = {**q, "price": price, "pre_close": pre, "change_pct": round((price / pre - 1) * 100, 2)}
+    return out
+
+
+def scan_bars(hist: pd.DataFrame, eff: dict, quote: dict) -> pd.DataFrame | None:
+    """只用目标交易日做末根 K 线。盘中用同一笔行情重算信号和表格指标。"""
+    target = eff["date"]
+    last = str(hist.iloc[-1]["date"]).replace("-", "")[:8]
+    stamp = str(quote.get("quote_time") or "")
+    live = eff.get("market_status") in ("trading", "lunch")
+    earliest = "093000" if live else "150000"
+    if eff["is_closed"] or len(stamp) != 14 or not stamp.isdigit() or stamp[:8] != target or stamp[8:] < earliest:
+        return hist if not live and last == target else None
+    previous = hist.iloc[:-1] if last == target else hist
+    if previous.empty or str(previous.iloc[-1]["date"]).replace("-", "")[:8] != eff["previous_date"]:
+        return None
+    if not all((quote.get(k) or 0) > 0 for k in ("price", "pre_close", "open", "high", "low", "volume")):
+        return None
+    # 腾讯快照成交量为手，腾讯历史为股，东财历史为手。
+    volume = quote["volume"] * (100 if hist.attrs.get("source") == "tx" else 1)
+    bar = {"date": f"{target[:4]}-{target[4:6]}-{target[6:]}", "close": quote["price"],
+           "open": quote["open"], "high": quote["high"], "low": quote["low"],
+           "volume": volume, "turnover": quote.get("turnover"), "amount": quote.get("amount"),
+           "pct_change": (quote["price"] / quote["pre_close"] - 1) * 100}
+    return pd.concat([previous, pd.DataFrame([bar])], ignore_index=True)
+
+
 def stock_code_names(ttl: int = 86400) -> dict[str, str]:
     """A 股代码 -> 名称映射。
 
@@ -754,7 +828,7 @@ def _normalize_history(df: pd.DataFrame | None, source: str) -> pd.DataFrame | N
     # 涨跌幅：东财直接给百分比；腾讯源需自行计算
     if "pct_change" not in out.columns or out["pct_change"].isna().all():
         out["pct_change"] = out["close"].pct_change() * 100
-    out["pct_change"] = pd.to_numeric(out["pct_change"], errors="coerce").fillna(0)
+    out["pct_change"] = pd.to_numeric(out["pct_change"], errors="coerce").fillna(out["close"].pct_change() * 100).fillna(0)
     if "turnover" not in out.columns:
         out["turnover"] = 0.0
     out["turnover"] = pd.to_numeric(out["turnover"], errors="coerce").fillna(0)
@@ -773,7 +847,9 @@ def stock_history(code: str, days: int = 130, ttl: int = 1800) -> pd.DataFrame |
     """
     code = str(code).strip().zfill(6)
     # 统一口径：交易日取当日，休市/盘前取最近交易日（缓存，不会逐股请求）
-    end = effective_trading_date()["date"]
+    eff = effective_trading_date()
+    end = eff["date"]
+    intraday = eff.get("market_status") in ("trading", "lunch")
     start = (datetime.strptime(end, "%Y%m%d") - timedelta(days=int(days * 1.8) + 30)).strftime("%Y%m%d")
 
     def fetch() -> pd.DataFrame | None:
@@ -812,7 +888,7 @@ def stock_history(code: str, days: int = 130, ttl: int = 1800) -> pd.DataFrame |
                 print(f"[datasource] 腾讯历史K线 {code} 失败: {str(exc)[:80]}")
         return None
 
-    return cache.get_or_fetch(f"hist_{code}", ttl, fetch)
+    return cache.get_or_fetch(f"hist_{code}_{end}_{days}_{intraday}", ttl, fetch)
 
 
 def _normalize_minutes(df: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -881,20 +957,28 @@ def stock_intraday_minutes(code: str, period: str = "5", ttl: int = 300) -> pd.D
 
 # ----------------------------- 全市场扫描支撑 -----------------------------
 
-def _trading_dates_back(days: int) -> list[str]:
-    """取最近 days 个交易日日期（用上证指数日线反推，避开节假日）。"""
+def _trading_dates_back(days: int, as_of: date | None = None) -> list[str]:
+    """优先使用交易日历。盘中指数日线可能还停留在前一交易日。"""
+    as_of = as_of or datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    cutoff = as_of.strftime("%Y%m%d")
+    try:
+        first, last, calendar = _local_trade_dates()
+        if first <= cutoff <= last:
+            return sorted(d for d in calendar if d <= cutoff)[-days:]
+    except (ImportError, OSError, ValueError, TypeError):
+        pass
     found = find_function("stock_zh_index_daily_em", "stock_zh_index_daily")
     if found:
         df = _safe_call(found[0], symbol="sh000001")
         if df is not None and not df.empty:
             col = "date" if "date" in df.columns else df.columns[0]
             dates = [str(x)[:10].replace("-", "") for x in df[col].tail(days + 5).tolist()]
-            dates = [d for d in dates if len(d) == 8 and d.isdigit()]
+            dates = [d for d in dates if len(d) == 8 and d.isdigit() and d <= cutoff]
             return dates[-days:]
     # 降级：自然日回溯（周末跳过，法定节假日可能多取几次空涨停池，不影响结果）
     from datetime import timedelta
     out: list[str] = []
-    cur = date.today()
+    cur = as_of
     while len(out) < days:
         if cur.weekday() < 5:
             out.append(cur.strftime("%Y%m%d"))
@@ -978,6 +1062,7 @@ def limit_up_pool_detail(trade_date: str, ttl: int = 3600) -> list[dict[str, Any
                 "industry": str(row.get("所属行业", "--")).strip(),
                 "streak": int(num("连板数")),
                 "break_count": int(num("炸板次数")),
+                "first_seal": str(row.get("首次封板时间", "")).strip(),
                 "seal_fund": num("封板资金"),
                 "limit_price": num("最新价"),
             })
@@ -1035,53 +1120,30 @@ def is_trading_day() -> bool:
 
 
 def effective_trading_date(now: datetime | None = None) -> dict[str, Any]:
-    """行情数据实际对应的交易日——全模块统一日期口径（带 5 分钟缓存）。
-
-    显式传入 now 时不做缓存（供用例验证）；无参调用走缓存，避免全市场扫描
-    对数百只股票取历史K线时反复请求指数日线。
-    """
-    if now is None:
-        cached = cache.get_or_fetch(
-            "effective_trading_date", 300,
-            lambda: _effective_trading_date_impl(datetime.now()),
-        )
-        if cached:
-            return cached
-    return _effective_trading_date_impl(now or datetime.now())
+    """按上海日期和交易时段隔离缓存，开盘后不沿用盘前的昨日行情。"""
+    if now is not None:
+        return _effective_trading_date_impl(now)
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    key = f"effective_trading_date:{now:%Y%m%d}:{market_status(now)['status']}"
+    return cache.get_or_fetch(key, 300, lambda: _effective_trading_date_impl(now))
 
 
 def _effective_trading_date_impl(now: datetime) -> dict[str, Any]:
-    """effective_trading_date 的实际计算逻辑。
-
-    - 交易日盘中/午休/盘后：取当日；若指数日线没有当日记录（法定节假日），
-      自动回退到最近交易日；
-    - 盘前、周末、节假日：取最近一个已收盘交易日。
-
-    返回 date(YYYYMMDD)、label(带星期)、is_closed(是否非交易时段)、
-    market_status / market_label，供扫描状态与通知文案标注。
-    """
+    """开盘前取严格早于今天的交易日，开盘后按交易日历切换。"""
     market = market_status(now)
     today = now.strftime("%Y%m%d")
-    dates = _trading_dates_back(8)
-    in_session = market["status"] in ("trading", "lunch", "after_hours")
-    # 工作日但指数日线没有当日记录 → 法定节假日，按休市处理
-    if in_session and dates and today not in dates:
+    dates = _trading_dates_back(8, now.date())
+    if today not in dates and market["status"] != "closed":
         market = {**market, "status": "closed", "label": "休市（节假日）"}
-        in_session = False
-    if in_session and (not dates or today in dates):
-        d, closed = today, False
-    elif market["status"] == "pre_open":
-        # 盘前当日尚未开盘，行情反映的不是今天，只能取严格早于今日的交易日
-        earlier = [x for x in dates if x < today]
-        d = earlier[-1] if earlier else (dates[-1] if dates else today)
-        closed = True
-    else:
-        d = dates[-1] if dates else today
-        closed = True
+    if market["status"] == "pre_open":
+        dates = [d for d in dates if d < today]
+    target = dates[-1] if dates else today
     return {
-        "date": d,
-        "label": _date_label(d),
-        "is_closed": closed,
+        "date": target,
+        "session_date": today,
+        "previous_date": dates[-2] if len(dates) >= 2 else None,
+        "label": _date_label(target),
+        "is_closed": market["status"] in ("closed", "pre_open"),
         "market_status": market["status"],
         "market_label": market["label"],
     }
@@ -1090,7 +1152,7 @@ def _effective_trading_date_impl(now: datetime) -> dict[str, Any]:
 def previous_trading_date() -> str:
     """最近一个已收盘的交易日（YYYYMMDD）。"""
     dates = _trading_dates_back(4)
-    today = date.today().strftime("%Y%m%d")
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
     if dates and dates[-1] == today:
         return dates[-2] if len(dates) >= 2 else dates[-1]
     return dates[-1] if dates else today
@@ -1108,8 +1170,8 @@ def followup_date_pair(now: datetime | None = None) -> dict[str, str]:
 
     返回 base_date/observe_date（YYYYMMDD）及带星期几的中文标签。
     """
-    now = now or datetime.now()
-    dates = _trading_dates_back(8)  # 升序交易日（用指数日线反推，避开节假日）
+    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    dates = _trading_dates_back(8, now.date())
 
     # 表现观察日 = 行情接口当前实际对应的交易日（与全市场扫描统一口径）
     observe = effective_trading_date(now)["date"]
@@ -1287,7 +1349,7 @@ def enrich_market_metrics(code: str, hist: Any,
 
 def market_status(now: datetime | None = None) -> dict[str, Any]:
     """判断 A 股市场状态（北京时间，忽略法定节假日细节）。"""
-    now = now or datetime.now()
+    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     weekday = now.weekday()
     t = now.time()
     is_weekday = weekday < 5
@@ -1325,7 +1387,11 @@ def market_regime(ma_period: int = 20, slope_lookback: int = 5,
     返回 bull=强市、close/ma/ma_prev/slope、label，供扫描层做开仓闸门。
     取数失败时返回 bull=False 但 degraded=True，由调用方决定是否降级放行。
     """
-    key = f"market_regime:{index_code}:{ma_period}:{slope_lookback}"
+    eff = effective_trading_date()
+    valid_days = {eff['date']}
+    if eff['market_status'] in ('trading', 'lunch'):
+        valid_days.add(eff['previous_date'])
+    key = f"market_regime:{index_code}:{ma_period}:{slope_lookback}:{eff['date']}:{eff['market_status']}"
     def fetch() -> dict[str, Any]:
         df: pd.DataFrame | None = None
         for name in ("index_zh_daily_tx", "index_zh_daily_sina", "index_zh_daily_em"):
@@ -1335,6 +1401,8 @@ def market_regime(ma_period: int = 20, slope_lookback: int = 5,
             try:
                 got = _safe_call(fn[0], symbol=index_code)
                 if got is not None and len(got) >= ma_period + slope_lookback + 2:
+                    if str(got['date'].iloc[-1])[:10].replace('-', '') not in valid_days:
+                        continue
                     df = got
                     break
             except Exception:  # noqa: BLE001
@@ -1373,7 +1441,8 @@ def ignition_premium(trade_date: str | None = None, ttl: int = 600) -> dict[str,
     trade_date: 数据交易日（eff['date']），取其前一交易日的涨停池。
     数据不可用时返回 degraded=True，由调用方决定放行（不阻塞扫描）。
     """
-    key = f"ignition_premium:{trade_date or 'latest'}"
+    trade_date = (trade_date or effective_trading_date()["date"]).replace("-", "")
+    key = f"ignition_premium:{trade_date}:{market_status()['status']}"
 
     def fetch() -> dict[str, Any] | None:
         dates = [d for d in _trading_dates_back(10) if not trade_date or d <= trade_date]
@@ -1386,7 +1455,7 @@ def ignition_premium(trade_date: str | None = None, ttl: int = 600) -> dict[str,
         codes = [x["code"] for x in detail if x.get("code")]
         if not codes:
             return None
-        quotes = spot_quote_map(codes)
+        quotes = fresh_quote_map(codes, trade_date)
         vals: list[float] = []
         for c in codes:
             q = quotes.get(c)
@@ -1402,8 +1471,8 @@ def ignition_premium(trade_date: str | None = None, ttl: int = 600) -> dict[str,
                 "median": round(float(pd.Series(vals).median()), 2),
                 "mean": round(sum(vals) / len(vals), 2)}
 
-    result = cache.get_or_fetch(key, ttl, fetch)
-    if result:
+    result = cache.get_or_fetch(key, min(ttl, 90), fetch)
+    if result and not cache.is_degraded(key):
         return {**result, "degraded": False}
     return {"prev_date": None, "n": 0, "median": None, "mean": None,
             "degraded": True, "reason": "涨停池/行情不可用，点火闸门放行"}
@@ -2001,6 +2070,7 @@ def etf_micro_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[s
             price, avg = num(3), num(51)
             out[code] = {
                 "code": code, "name": f[1], "price": price, "pre_close": num(4), "open": num(5),
+                "quote_time": f[30],
                 "volume": num(6), "out_vol": outv, "in_vol": inv,
                 "abr": round(abr, 4) if abr is not None else None,
                 "avg_price": avg,

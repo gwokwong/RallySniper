@@ -54,6 +54,9 @@ export interface WaveSignal {
 }
 
 export interface MarketStatus {
+  scan_date?: string
+  previous_date?: string
+  close_date?: string
   status: string
   label: string
   date: string
@@ -63,6 +66,7 @@ export interface MarketStatus {
 
 /** 全市场扫描信号 */
 export interface MarketSignal {
+  quote_time?: string
   code: string
   name: string
   strategy: string
@@ -104,6 +108,8 @@ export interface YesterdayRow {
 
 /** 持仓卖出信号 */
 export interface SellSignal {
+  exit_alert?: boolean
+  quote_time?: string
   code: string
   name: string
   strategy: string

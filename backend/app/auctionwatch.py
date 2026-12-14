@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from . import datasource as ds, notifications, notifier, scanstore
 from .config import load_config
@@ -103,6 +104,7 @@ def _prev_state(codes: list[str], today: str) -> dict[str, dict[str, Any]]:
         bars = rp._load_bars()
     except Exception:  # noqa: BLE001
         return out
+    expected = ds.previous_trading_date()
     for c in codes:
         df = bars.get(c)
         if df is None or len(df) < 5:
@@ -110,7 +112,7 @@ def _prev_state(codes: list[str], today: str) -> dict[str, dict[str, Any]]:
         try:
             d = df["date"].astype(str).str.slice(0, 10)
             sub = df[d < today]
-            if len(sub) == 0:
+            if len(sub) == 0 or str(sub["date"].iloc[-1])[:10].replace("-", "") != expected:
                 continue
             i = len(sub) - 1
             close = float(sub["close"].iloc[i])
@@ -142,21 +144,15 @@ def auc_scan(push: bool = True) -> dict[str, Any]:
     """竞价承接扫描（9:26）：持仓个股 + 标的池 + ETF 池，三层量价分层 + 接力竞价分区。"""
     cfg = load_config()
     eff = ds.effective_trading_date()
-    today_raw = str(eff["date"])
+    today_raw = eff["session_date"]
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
     codes: dict[str, str] = {}
     for c in list(dict.fromkeys([*cfg.watchlist, *cfg.holdings])):
         codes[c.zfill(6)] = "持仓" if c in cfg.holdings else "标的池"
     stocks: list[dict[str, Any]] = []
-    # 竞价额占比只在盘中有效：盘前/休市时快照里的成交额是「上一交易日全天额」，
-    # 直接相除会得到 100%+ 的荒谬值（2026-11-30 冒烟测试踩到）。
-    try:
-        intraday = ds.market_status()["status"] in ("trading", "lunch")
-    except Exception:  # noqa: BLE001
-        intraday = False
     if codes:
         try:
-            quotes = ds.spot_quote_map(list(codes.keys()))
+            quotes = ds.fresh_quote_map(list(codes), today, auction=True)
         except Exception:  # noqa: BLE001
             quotes = {}
         prev = _prev_state(list(codes.keys()), today)
@@ -172,7 +168,7 @@ def auc_scan(push: bool = True) -> dict[str, Any]:
             # 竞价金额占昨日成交额（腾讯成交额单位=元，昨日成交额≈昨收×昨日量）
             auc_amt = q.get("amount")
             auc_pct = None
-            if intraday and isinstance(auc_amt, (int, float)) and p.get("prev_amt"):
+            if isinstance(auc_amt, (int, float)) and p.get("prev_amt"):
                 auc_pct = float(auc_amt) / float(p["prev_amt"]) * 100
                 if not (0 < auc_pct <= 100):  # 超过 100% 必是行情时间不对，宁缺勿错
                     auc_pct = None
@@ -189,9 +185,7 @@ def auc_scan(push: bool = True) -> dict[str, Any]:
             stocks.append(item)
     etfs: list[dict[str, Any]] = []
     try:
-        # 按码取数（腾讯优先）：东财 etf_spot 一旦限流，竞价 ETF 分区会整段空白
-        from . import etfwatch as _etfw
-        spot = _etfw.spot_map()
+        spot = ds.fresh_quote_map([it.code.zfill(6) for it in cfg.etf.pool], today, auction=True)
     except Exception:  # noqa: BLE001
         spot = {}
     for it in cfg.etf.pool:
@@ -199,17 +193,17 @@ def auc_scan(push: bool = True) -> dict[str, Any]:
         if not q or not q.get("price") or not q.get("pre_close"):
             continue
         gap = (float(q["price"]) / float(q["pre_close"]) - 1) * 100
-        vr = q.get("vr")
+        vr = q.get("volume_ratio")
         lab, note = _layer(gap, float(vr) if vr else None)
         t0 = "T+0" if it.code.zfill(6).startswith(("518", "511", "513")) else "T+1"
         etfs.append({"code": it.code.zfill(6), "name": it.name or q.get("name", it.code),
                      "price": float(q["price"]), "gap": round(gap, 2), "vr": vr,
                      "layer": lab, "note": note, "rule": t0})
     result = {"success": True, "date": today,
-              "time": datetime.now().strftime("%H:%M:%S"), "stocks": stocks, "etfs": etfs}
+              "time": datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M:%S"), "stocks": stocks, "etfs": etfs}
     global _last
     _last = result
-    if push:
+    if push and (stocks or etfs):
         has_relay = any(s["relay_zone"] for s in stocks)
         title = (f"【竞价承接·{result['time'][:5]}】个股 {len(stocks)} / ETF {len(etfs)}"
                  + ("｜含昨日涨停接力" if has_relay else ""))

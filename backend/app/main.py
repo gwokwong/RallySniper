@@ -127,7 +127,11 @@ def app_version() -> dict[str, Any]:
 
 @app.get("/api/market/status")
 def market_status() -> dict[str, Any]:
-    return ok(ds.market_status())
+    market = ds.market_status()
+    eff = ds.effective_trading_date()
+    close_date = eff["previous_date"] if eff["market_status"] in ("trading", "lunch") else eff["date"]
+    return ok({**market, "status": eff["market_status"], "label": eff["market_label"],
+               "scan_date": eff["date"], "close_date": close_date, "previous_date": eff["previous_date"]})
 
 
 # ----------------------------- 鉴权兼容（本地工具，免密） -----------------------------
@@ -772,19 +776,32 @@ def market_scan_now(push: bool = False) -> dict[str, Any]:
 
 @app.get("/api/market/signals")
 def market_signals() -> dict[str, Any]:
-    """返回最近一次全市场扫描的命中信号（内存态为空时回退到落盘快照，重启不丢）。"""
-    snap = market_scan.state.snapshot()
-    signals = market_scan.latest_signals()
-    last: dict[str, Any] | None = None
-    if not signals:
-        persisted = market_scan.last_scan_persisted()
-        if persisted:
-            signals = persisted.get("signals") or []
-            snap = {**snap, **(persisted.get("snapshot") or {})}
-            last = {"saved_at": persisted.get("saved_at"), "source": persisted.get("source")}
-    else:
-        last = {"saved_at": snap.get("last_saved_at"), "source": snap.get("last_source")}
-    return ok({"snapshot": snap, "signals": signals, "last": last})
+    """仅展示当前有效交易日的结果。空命中也是一次有效扫描。"""
+    eff = ds.effective_trading_date()
+    with market_scan.state._lock:
+        snap = market_scan.state.snapshot()
+        signals = market_scan.latest_signals()
+    if not snap["running"] and not snap["last_scan"]:
+        saved = market_scan.last_scan_persisted() or {}
+        snap.update(saved.get("snapshot") or {})
+        signals = saved.get("signals") or []
+    target = eff["date"]
+    cfg = market_scan.effective_config()
+    same_day = str(snap.get("scan_date")).replace("-", "") == target
+    changed = same_day and snap.get("last_scan") and snap.get("config_key") != market_scan.scan_config_key(cfg)
+    if not same_day or changed:
+        snap = {**market_scan.MarketScanState().snapshot(), "running": snap["running"],
+                "scan_date": target, "scan_date_label": eff["label"],
+                "note": "请按当前策略配置重新扫描" if changed else "该交易日尚未扫描，点击「立即扫描」获取信号"}
+        signals = []
+    if snap["running"]:
+        snap["note"] = "正在扫描"
+    signals = [s for s in signals if str(s.get("date")).replace("-", "")[:8] == target]
+    snap.update(signal_count=len(signals), is_closed=eff["is_closed"], market_label=eff["market_label"])
+    last = {"saved_at": snap.get("last_saved_at"), "source": snap.get("last_source")}
+    strategies = [key for key in ("洗盘反包", "涨停回调", "强势续攻") if cfg.strategies.as_dict().get(key)]
+    return ok({"snapshot": snap, "signals": signals, "last": last, "strategies": strategies,
+               "run_mode": cfg.run_mode})
 
 
 @app.post("/api/market/push-now")
@@ -841,7 +858,7 @@ def sell_signals() -> dict[str, Any]:
 
 @app.post("/api/sell/scan")
 def sell_scan(confirm: bool = False) -> dict[str, Any]:
-    return ok(sellwatch.scan("confirm" if confirm else "intraday"))
+    return ok(sellwatch.scan("confirm" if confirm else "intraday", preview=True))
 
 
 @app.post("/api/sell/push-now")

@@ -51,6 +51,7 @@ class SystemRegression(unittest.TestCase):
             "date": "20261211", "label": "测试", "market_label": "交易中", "is_closed": False}))
 
     def test_live_gates_use_last_date_before_session(self):
+        ds.effective_trading_date.return_value["previous_date"] = "20261210"
         self.cfg.market_regime.enabled = False
         self.cfg.market_regime.ignition_min_breadth = 0
         for kind in ("bomb", "momentum"):
@@ -163,7 +164,7 @@ class SystemRegression(unittest.TestCase):
 
     def test_fast_lanban_constructs_signal_and_failed_notice_can_retry(self):
         for obj, attr, value in (
-            (pw, "datetime", Clock), (pw.state, "date", "20261211"),
+            (ds, "datetime", Clock), (pw, "datetime", Clock), (pw.state, "date", "20261211"),
             (pw.state, "prepared", True), (pw.state, "rev_candidates", set()),
             (pw.state, "alerted", set()), (pw.state, "day_alerts", 0),
             (ds, "market_status", lambda: {"status": "trading"}),
@@ -173,6 +174,7 @@ class SystemRegression(unittest.TestCase):
             (lanban, "candidates", lambda: {"candidates": [{"code": "600001", "name": "测试", "relay_px": 11, "limit_px": 10,
                                                          "streak": 2, "t1_close": 10, "vol_ratio_1d": 2}]}),
             (ds, "spot_quote_map", lambda codes: {"600001": {"name": "测试", "price": 11, "open": 10,
+                                                          "pre_close": 10, "quote_time": "20261211100000",
                                                           "change_pct": 10, "volume_ratio": 2}}),
         ):
             self.stack.enter_context(patch.object(obj, attr, value))

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -271,7 +272,7 @@ def test_stock_sell_mail() -> None:
     sellwatch._completed_history = lambda c: hist  # type: ignore[assignment]
     ds.spot_quote_map = lambda codes: {  # type: ignore[assignment]
         code: {"price": 10.0, "open": 11.0, "high": 11.0, "low": 9.9,
-               "pre_close": 11.0, "change_pct": -9.0, "volume_ratio": 2.0,
+               "quote_time": "20261214100000", "pre_close": 11.0, "change_pct": -9.0, "volume_ratio": 2.0,
                "volume": 2e6, "turnover": 3.0, "name": "测试股"},
     }
     sent: list[str] = []
@@ -302,7 +303,7 @@ def test_stock_sell_mail() -> None:
     sellwatch._completed_history = lambda c: hist  # type: ignore[assignment]
     ds.spot_quote_map = lambda codes: {  # type: ignore[assignment]
         code: {"price": 10.0, "open": 11.0, "high": 11.0, "low": 9.9,
-               "pre_close": 11.0, "change_pct": -9.0, "volume_ratio": 2.0,
+               "quote_time": "20261214100000", "pre_close": 11.0, "change_pct": -9.0, "volume_ratio": 2.0,
                "volume": 2e6, "turnover": 3.0, "name": "测试股"},
     }
     sent2: list[str] = []
@@ -329,6 +330,8 @@ if __name__ == "__main__":
     test_no_quote_warn()
     test_etf_intraday_alerts()
     test_close_window()
-    test_stock_sell_mail()
+    with patch.object(ds, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = datetime(2026, 12, 14, 10, 0)
+        test_stock_sell_mail()
     print(f"\n{'=' * 52}\n通过 {PASS} 项，失败 {FAIL} 项")
     sys.exit(1 if FAIL else 0)

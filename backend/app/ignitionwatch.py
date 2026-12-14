@@ -230,7 +230,7 @@ def check() -> dict[str, Any]:
                 )
                 pick_rows = [{"strategy": "洗盘反包", "stage": "trigger", "stage_label": "精选候选",
                               "code": s.get("code"), "name": s.get("name"),
-                              "price": s.get("price"), "change_pct": 0,
+                              "price": s.get("price"), "change_pct": s.get("pct"), "quote_time": s.get("quote_time"),
                               "reasons": [f"{s.get('industry', '--')}｜营收{('%.0f%%' % s['rev_yoy']) if s.get('rev_yoy') is not None else '--'}"]}
                              for s in picks]
                 _notify(title, body, pick_rows)

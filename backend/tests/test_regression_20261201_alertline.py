@@ -64,6 +64,8 @@ try:
     TMP = Path(tempfile.mkdtemp(prefix="alertline_test_"))
     ORIG = (ew.CACHE_DIR, ew.STATE_FILE, ew.ds.etf_history,
             ew.ds.effective_trading_date, ew.ds.etf_spot)
+    orig_spot_map = ew.spot_map
+    ew.spot_map = lambda: {x["code"]: x for x in ew.ds.etf_spot()}
     ew.CACHE_DIR = TMP
     ew.STATE_FILE = TMP / "state.json"
 
@@ -142,6 +144,7 @@ try:
 finally:
     for k, v in zip(("CACHE_DIR", "STATE_FILE"), ORIG[:2]):
         setattr(ew, k, v)
+    ew.spot_map = orig_spot_map
     ew.ds.etf_history, ew.ds.effective_trading_date, ew.ds.etf_spot = ORIG[2], ORIG[3], ORIG[4]
     C.CONFIG_FILE = real_cfg_path
 

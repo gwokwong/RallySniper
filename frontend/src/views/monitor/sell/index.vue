@@ -21,7 +21,8 @@ const scanning = ref(false)
 
 const ruleText = computed(() =>
   `天量破位：量比≥${rules.value.volume_surge_ratio} 且阴线破前低/MA5；` +
-  `20日线：斜率≤${rules.value.ma20_slope}、跌破>${(rules.value.ma20_buffer * 100).toFixed(1)}%且连续2日确认`
+  `20日线：斜率≤${rules.value.ma20_slope}、跌破>${(rules.value.ma20_buffer * 100).toFixed(1)}%且连续2日确认；` +
+  `封涨停：前收低于MA20且MA20五日斜率≤${rules.value.ma20_slope}时提醒要跑`
 )
 
 const changeColor = (v: number) => v >= 0 ? '#c62828' : '#2e7d32'

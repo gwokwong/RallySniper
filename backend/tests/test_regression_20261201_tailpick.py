@@ -86,7 +86,7 @@ def eff():
 # ----------------------------- A. 个股优选过滤 -----------------------------
 print("\n[A] 个股优选过滤")
 
-TDX = {"signals": {
+TDX = {"date": "2026-11-30", "signals": {
     "600001": [{"signal": "鬼手买进A", "days_ago": 0}],
     "600002": [{"signal": "鬼手抄底", "days_ago": 0}],
     "600003": [{"signal": "鬼手买进B", "days_ago": 1}],
@@ -102,7 +102,7 @@ TDX = {"signals": {
 
 
 def q(code, price, pct, amount=5e8, high=None, name="X"):
-    return {"code": code, "name": name, "price": price, "change_pct": pct,
+    return {"quote_time": "20261130150000", "code": code, "name": name, "price": price, "change_pct": pct,
             "amount": amount, "high": high if high is not None else price * 1.01,
             "volume_ratio": 1.5, "turnover": 5.0, "pre_close": price / (1 + pct / 100)}
 
@@ -120,7 +120,8 @@ QUOTES = {
     "600009": q("600009", 88.0, 3.5, name="贵癸"),
 }
 
-p = [patch(tdxwatch, "latest_signals", lambda *a, **k: dict(TDX)),
+p = [patch(ds, "effective_trading_date", lambda: {"date": "20261130"}),
+     patch(tdxwatch, "latest_signals", lambda *a, **k: dict(TDX)),
      patch(ds, "spot_quote_map", lambda codes: {c: QUOTES[c] for c in codes if c in QUOTES}),
      patch(tp, "hot_board_codes", lambda *a, **k: set()),
      patch(tp, "yesterday_zt_streaks", lambda *a, **k: {})]
@@ -185,7 +186,9 @@ SPOT6 = pd.DataFrame({
 })
 STRAT1 = [{"code": "600100", "name": "策略命中", "price": 10.0, "pct": 3.2,
            "amount_yi": 8.0, "signal": "买进A", "pool": "strategy"}]
+TECH_QUOTES = {r["代码"][-6:]: q(r["代码"][-6:], r["最新价"], r["涨跌幅"], r["成交额"]) for _, r in SPOT6.iterrows()}
 p = [patch(ds, "stock_spot", lambda *a, **k: SPOT6),
+     patch(ds, "spot_quote_map", lambda codes: {c: TECH_QUOTES[c] for c in codes}),
      patch(ds, "effective_trading_date", eff),
      patch(tp, "strategy_candidates", lambda *a, **k: list(STRAT1)),
      patch(tp, "hot_board_codes", lambda *a, **k: set()),

@@ -30,7 +30,6 @@
     type MonitorStatus,
     type ScanSnapshot,
     type ScreenKline,
-    type ScreenStrategy,
     type SellStatus,
     type TdxSnapshot
   } from '@/api/screen'
@@ -51,7 +50,15 @@
     demoSignals,
     demoSnapshot
   } from './demo'
-  import { activeBuyItems, normalizeDate } from './signals'
+  import {
+    activeBuyItems,
+    normalizeDate,
+    chartAtScan,
+    quoteTime,
+    riskItems,
+    riskScanComplete,
+    scanItems
+  } from './signals'
 
   defineOptions({ name: 'MonitorScreen' })
   const router = useRouter()
@@ -75,7 +82,8 @@
   const intraday = ref<IntradayWzqStatus | null>(null)
   const sentiment = ref<SentimentPanel | null>(null)
   const tdx = ref<TdxSnapshot | null>(null)
-  const strategies = ref<ScreenStrategy[]>([])
+  const strategies = ref<string[]>([])
+  const mode = ref('')
   const notices = ref<NoticeItem[]>([])
   const selectedKey = ref('')
   const selectedFilter = ref('all')
@@ -102,18 +110,88 @@
     second: '2-digit'
   })
   const clock = computed(() => dateTime.format(now.value))
-  const scanData = computed(() => (demo.value ? demoSnapshot : snapshot.value))
-  const scanRunning = computed(() => !demo.value && (scanning.value || snapshot.value?.running))
-  const marketSignals = computed(() => (demo.value ? demoSignals : signals.value))
-  const intraData = computed(() => (demo.value ? demoIntraday : intraday.value))
-  const sellData = computed(() => {
-    if (demo.value) return demoSell
-    const today = normalizeDate(market.value?.date)
-    if (!today || failures.value.includes('市场状态') || failures.value.includes('卖出信号'))
-      return []
-    return sellSignals.value.filter((item) => normalizeDate(item.date) === today)
+  const scanDate = computed(() => normalizeDate(market.value?.scan_date))
+  const closeDate = computed(() => normalizeDate(market.value?.close_date))
+  const scanData = computed(() => {
+    if (demo.value) return demoSnapshot
+    return scanDate.value && normalizeDate(snapshot.value?.scan_date) === scanDate.value
+      ? snapshot.value
+      : null
   })
-  const mood = computed(() => (demo.value ? demoSentiment : sentiment.value))
+  const scanRunning = computed(() => !demo.value && (scanning.value || snapshot.value?.running))
+  const modeChanged = computed(
+    () => !demo.value && scanData.value?.run_mode && scanData.value.run_mode !== mode.value
+  )
+  const complete = computed(
+    () =>
+      demo.value ||
+      (!scanRunning.value && !modeChanged.value && scanData.value?.outcome === 'complete')
+  )
+  const marketSignals = computed(() =>
+    demo.value
+      ? demoSignals
+      : !complete.value
+        ? []
+        : scanItems(signals.value, scanData.value, scanDate.value, strategies.value)
+  )
+  const enabledNames = computed(() =>
+    demo.value
+      ? '洗盘反包 · 涨停回调'
+      : strategies.value.join(' · ') || (scanData.value ? '未启用全市场战法' : '等待战法配置')
+  )
+  const scanNote = computed(() => {
+    if (demo.value) return '演示雷达运行中'
+    if (scanRunning.value) return '正在扫描候选标的'
+    if (modeChanged.value) return '运行模式已变更，请重新扫描'
+    if (!scanData.value) return '等待有效扫描数据'
+    if (scanData.value.note) return scanData.value.note.replace('立即扫描', '启动全市场扫描')
+    if (!complete.value) return '该交易日尚未扫描'
+    if (signals.value.length !== marketSignals.value.length)
+      return '已隐藏日期或战法不符的信号，请重新扫描'
+    return marketSignals.value.length ? '已完成扫描' : '扫描完成，零命中'
+  })
+  const warnings = computed(() => scanData.value?.warnings?.join('、'))
+  const intraData = computed(() =>
+    demo.value
+      ? demoIntraday
+      : market.value && normalizeDate(intraday.value?.date) === market.value.date
+        ? intraday.value
+        : null
+  )
+  const sellData = computed(() =>
+    demo.value ? demoSell : riskItems(sellSignals.value, sellStatus.value, market.value?.date || '')
+  )
+  const exitCodes = computed(
+    () => new Set(sellData.value.filter((s) => s.exit_alert).map((s) => s.code))
+  )
+  const riskReady = computed(
+    () =>
+      demo.value ||
+      (!failures.value.includes('卖出信号') &&
+        riskScanComplete(sellStatus.value, market.value?.date || ''))
+  )
+  const riskLabel = computed(() => {
+    const status = sellStatus.value
+    if (demo.value) return '示例'
+    if (!status || failures.value.includes('卖出信号')) return '未连接'
+    if (!status.enabled) return '未启用'
+    if (!status.holdings.length) return '暂无持仓'
+    if (riskReady.value) return '盘中 / 尾盘确认'
+    return normalizeDate(status.scan_date) === market.value?.date
+      ? `数据不全 ${status.checked_count ?? 0}/${status.holdings.length}`
+      : '等待当日扫描'
+  })
+  const mood = computed(() =>
+    demo.value
+      ? demoSentiment
+      : closeDate.value && normalizeDate(sentiment.value?.date) === closeDate.value
+        ? sentiment.value
+        : null
+  )
+  const tdxReady = computed(
+    () =>
+      closeDate.value && !tdx.value?.computing && normalizeDate(tdx.value?.date) === closeDate.value
+  )
   const dataDate = computed(() => normalizeDate(scanData.value?.scan_date) || '等待扫描')
   const trading = computed(
     () => !demo.value && market.value?.status === 'trading' && !failures.value.includes('市场状态')
@@ -155,7 +233,12 @@
       filteredSignals.value.find((s) => signalKey(s) === selectedKey.value) ||
       filteredSignals.value[0]
   )
-  const chartRows = computed(() => (demo.value ? (selected.value ? demoKline : []) : kline.value))
+  const chartRows = computed(() => {
+    if (!selected.value) return []
+    return demo.value
+      ? demoKline
+      : chartAtScan(kline.value, selected.value, market.value?.previous_date)
+  })
   const chartValues = computed(() =>
     chartRows.value
       .flatMap((r) => [r.close, r.ma20])
@@ -193,49 +276,72 @@
       : 0
   )
   const engines = computed(() => {
-    const enabled = (names: string[]) =>
-      strategies.value.some((s) => names.includes(s.name) && s.enabled)
     return [
       {
         name: '主升浪战法',
-        sub: '洗盘反包 / 量价结构',
+        sub: enabledNames.value,
+        unit: '信号条数',
         icon: TrendCharts,
         tone: 'cyan',
-        count: marketSignals.value.length,
-        state: demo.value || enabled(['洗盘反包', '涨停回调', '强势续攻']) ? '已启用' : '未启用',
+        count: complete.value ? marketSignals.value.length : null,
+        state: demo.value
+          ? '示例'
+          : !scanData.value
+            ? '未连接'
+            : mode.value === 'monster'
+              ? '抓妖股模式'
+              : '稳健模式',
         path: 'opportunity'
       },
       {
         name: '通达信指标',
-        sub: '鬼手 / 抄底 / 减仓',
+        sub: `近 ${tdx.value?.window || 5} 日 · 去重标的`,
+        unit: '标的数',
         icon: Compass,
         tone: 'violet',
-        count: demo.value ? 12 : tdx.value ? Object.keys(tdx.value.signals || {}).length : null,
+        count: demo.value
+          ? 12
+          : tdxReady.value
+            ? Object.keys(tdx.value?.signals || {}).length
+            : null,
         state: demo.value
           ? '快照就绪'
           : tdx.value?.computing
             ? '计算中'
-            : tdx.value?.date
-              ? '快照就绪'
-              : '等待数据',
+            : tdxReady.value
+              ? `截至 ${closeDate.value}`
+              : tdx.value?.date
+                ? '快照过期'
+                : '等待数据',
         path: 'strategies'
       },
       {
         name: '盘中弱转强',
-        sub: '收复均价 / 突破确认',
+        sub: '观察池 · 含未确认',
+        unit: '入池标的',
         icon: Lightning,
         tone: 'amber',
-        count: intraData.value?.items.length ?? null,
-        state: intraData.value?.enabled ? '已启用 · 待验证' : '未启用',
+        count:
+          intraData.value?.enabled && intraData.value.prepared && !intraData.value.error
+            ? intraData.value.items.length
+            : null,
+        state: !intraData.value
+          ? '等待数据'
+          : !intraData.value.enabled
+            ? '未启用'
+            : intraData.value.error || intraData.value.gate
+              ? '暂停确认'
+              : '已启用 · 待验证',
         path: 'opportunity'
       },
       {
         name: '持仓风控',
-        sub: '生命线 / 破位离场',
+        sub: '破位 / 尾盘拉板 / 高位缩量 / 下跌趋势涨停',
+        unit: '当日提醒',
         icon: CircleCheck,
         tone: 'green',
-        count: sellData.value.length,
-        state: demo.value || sellStatus.value?.enabled ? '已启用' : '未启用',
+        count: riskReady.value ? sellData.value.length : null,
+        state: riskLabel.value,
         path: 'sell'
       }
     ]
@@ -278,6 +384,16 @@
       } catch {
         failed.push(name)
         if (name === '市场状态') market.value = null
+        if (name === '全市场扫描') {
+          snapshot.value = null
+          signals.value = []
+          strategies.value = []
+        }
+        if (name === '持仓风控') sellStatus.value = null
+        if (name === '情绪周期') sentiment.value = null
+        if (name === '通达信指标') tdx.value = null
+        if (name === '自动盯盘') monitor.value = null
+        if (name === '事件通知') notices.value = []
         if (name === '盘中确认') intraday.value = null
         if (name === '卖出信号') sellSignals.value = []
       }
@@ -289,6 +405,8 @@
       }),
       source('全市场扫描', screenApi.scan, (d) => {
         snapshot.value = d.snapshot
+        strategies.value = d.strategies || []
+        mode.value = d.run_mode
         signals.value = d.signals || []
       }),
       source('自动盯盘', screenApi.monitor, (d) => {
@@ -309,9 +427,6 @@
       source('通达信指标', screenApi.tdx, (d) => {
         tdx.value = d
       }),
-      source('指标配置', screenApi.strategies, (d) => {
-        strategies.value = d
-      }),
       source('事件通知', screenApi.notices, (d) => {
         notices.value = d.items || []
       })
@@ -322,7 +437,7 @@
     if (succeeded) lastSync.value = Date.now()
     if (!eventLog.value.length || failed.join(',') !== previousFailures)
       log(
-        failed.length ? `数据通道异常：${failed.join('、')}` : '数据通道就绪，指标快照已同步',
+        failed.length ? `数据通道异常：${failed.join('、')}` : '数据接口已连接',
         failed.length ? 'amber' : 'cyan'
       )
     loading.value = false
@@ -355,7 +470,10 @@
     log('已发起全市场扫描，等待引擎返回')
     try {
       const result = await screenApi.runScan()
-      if (result.success) {
+      if (result.paused_by_ignition || result.paused_by_regime) {
+        log(result.note || '策略暂停', 'amber')
+        ElMessage.info(result.note || '策略暂停')
+      } else if (result.success) {
         log('全市场扫描完成，正在同步候选信号')
         ElMessage.success('扫描完成')
       } else {
@@ -388,7 +506,11 @@
       if (!disposed && id === chartRequest) chartLoading.value = false
     }
   }
-  watch(() => `${demo.value}:${selected.value?.code || ''}`, loadChart)
+  watch(
+    () =>
+      `${demo.value}:${selected.value?.code || ''}:${selected.value?.date || ''}:${scanData.value?.last_scan || ''}`,
+    loadChart
+  )
   watch(demo, (value) => {
     selectedFilter.value = 'all'
     selectedKey.value = ''
@@ -490,7 +612,7 @@
       }}<span>切换「实盘」连接你的指标引擎</span></div
     >
     <div v-else-if="failures.length" class="connection-banner"
-      ><Warning />{{ failures.join(' / ') }} 读取失败，保留已收到的快照；提示以原始日期为准。<button
+      ><Warning />{{ failures.join(' / ') }} 读取失败，相关数据已暂停展示。<button
         :disabled="loading"
         @click="load"
         >重新连接 ↗</button
@@ -499,9 +621,9 @@
 
     <section class="screen-metrics" aria-label="扫描统计">
       <article class="metric-card cyan"
-        ><div class="metric-label"><Aim />已扫描标的<span>SCAN COVERAGE</span></div
+        ><div class="metric-label"><Aim />候选处理进度<span>SCAN COVERAGE</span></div
         ><div class="metric-value"
-          >{{ scanData ? scanData.scanned.toLocaleString() : '—'
+          >{{ scanData?.scanned?.toLocaleString() ?? '—'
           }}<small>/ {{ scanData?.candidates?.toLocaleString() || '—' }}</small
           ><div class="metric-spark"
             ><i
@@ -510,30 +632,59 @@
               :style="{ height: `${12 + ((i * 7) % 23)}px`, animationDelay: `${i * 0.12}s` }"
             ></i></div></div
         ><div class="metric-foot"
-          ><span>{{ scanRunning ? '扫描任务运行中' : '最近一次扫描快照' }}</span
-          ><b>{{ fmt(progress, 1) }}%</b></div
+          ><span>{{
+            scanRunning ? '扫描任务运行中' : complete ? '含因缺数据跳过的标的' : '暂无已完成扫描'
+          }}</span
+          ><b>{{ scanData?.candidates ? fmt(progress, 1) + '%' : '—' }}</b></div
         ><div class="metric-progress"><i :style="{ width: `${progress}%` }"></i></div
       ></article>
       <article class="metric-card violet"
         ><div class="metric-label"><Collection />策略命中<span>STRATEGY MATCH</span></div
         ><div class="metric-value"
-          >{{ demo || snapshot ? marketSignals.length.toString().padStart(2, '0') : '—'
+          >{{ complete ? marketSignals.length.toString().padStart(2, '0') : '—'
           }}<small>条信号</small><Aim class="metric-watermark" /></div
         ><div class="metric-foot"
           ><span
-            >观察 {{ marketSignals.filter((s) => s.stage !== 'trigger').length }} · 触发
-            {{ marketSignals.filter((s) => s.stage === 'trigger').length }}</span
-          ><b>多指标筛选</b></div
+            ><template v-if="complete"
+              >观察 {{ marketSignals.filter((s) => s.stage === 'watch').length }} · 触发
+              {{ marketSignals.filter((s) => s.stage === 'trigger').length }}</template
+            ><template v-else>{{
+              scanRunning
+                ? '扫描中'
+                : scanData?.outcome === 'paused'
+                  ? '策略暂停'
+                  : scanData?.outcome === 'failed'
+                    ? '扫描失败'
+                    : '等待扫描'
+            }}</template></span
+          ><b>{{ warnings ? '条件缺失' : '全市场战法' }}</b></div
         ></article
       >
       <article class="metric-card rose"
-        ><div class="metric-label"><TopRight />买入候选提示<span>ENTRY WATCH</span></div
+        ><div class="metric-label"><TopRight />弱转强候选<span>ENTRY WATCH</span></div
         ><div class="metric-value"
-          >{{ demo || intraday ? buyItems.length.toString().padStart(2, '0') : '—'
+          >{{
+            demo ||
+            (intraData?.enabled &&
+              intraData.prepared &&
+              !intraData.error &&
+              now - marketSyncedAt <= 60000)
+              ? buyItems.length.toString().padStart(2, '0')
+              : '—'
           }}<small>条有效确认</small><Lightning class="metric-watermark" /></div
         ><div class="metric-foot"
           ><span>{{
-            demo ? '示例突破确认' : trading ? '仅显示当日新鲜确认' : '非交易时段 · 不显示可执行买点'
+            demo
+              ? '示例突破确认'
+              : !intraData
+                ? '等待当日数据'
+                : !intraData.enabled
+                  ? '未开启'
+                  : intraData.gate || intraData.error
+                    ? '暂停确认'
+                    : trading
+                      ? '仅显示当日新鲜确认'
+                      : '非交易时段 · 不显示可执行买点'
           }}</span
           ><b>待验证规则</b></div
         ></article
@@ -541,11 +692,11 @@
       <article class="metric-card green"
         ><div class="metric-label"><Umbrella />持仓风险提示<span>RISK GUARD</span></div
         ><div class="metric-value"
-          >{{ demo || sellStatus ? sellData.length.toString().padStart(2, '0') : '—'
-          }}<small>条当日风险</small><CircleCheck class="metric-watermark" /></div
+          >{{ riskReady ? sellData.length.toString().padStart(2, '0') : '—'
+          }}<small>条当日提醒</small><CircleCheck class="metric-watermark" /></div
         ><div class="metric-foot"
-          ><span>覆盖 {{ demo ? 8 : (sellStatus?.holdings.length ?? '—') }} 只已标记持仓</span
-          ><b>盘中 / 尾盘确认</b></div
+          ><span>已标记 {{ demo ? 8 : (sellStatus?.holdings.length ?? '—') }} 只持仓</span
+          ><b>{{ riskLabel }}</b></div
         ></article
       >
     </section>
@@ -569,7 +720,8 @@
               ><h3>{{ engine.name }}</h3
               ><p>{{ engine.sub }}</p
               ><span><i></i>{{ engine.state }}</span></div
-            ><div class="engine-count">{{ engine.count ?? '—' }}<small>命中 / 标的</small></div
+            ><div class="engine-count"
+              >{{ engine.count ?? '—' }}<small>{{ engine.unit }}</small></div
             ><TopRight class="engine-arrow" />
           </button>
           <button class="engine-settings" @click="go('settings')"
@@ -578,32 +730,37 @@
         </section>
         <section class="terminal-panel sentiment-panel">
           <div class="panel-heading"
-            ><h2><i></i>市场情绪温度</h2
+            ><h2><i></i>收盘情绪参考</h2
             ><span>{{ normalizeDate(mood?.date) || 'WAITING' }}</span></div
           >
           <div class="mood-header"
             ><div
               ><span class="micro-label">MARKET SENTIMENT</span
-              ><h3>{{ mood?.state || '等待情绪快照' }}</h3></div
+              ><h3>{{ mood?.state || (sentiment?.date ? '快照过期' : '等待情绪快照') }}</h3></div
             ><div class="mood-coef"
-              >×{{ mood ? fmt(mood.coef, 2) : '—' }}<small>建议系数</small></div
+              >×{{ mood ? fmt(mood.coef, 2) : '—' }}<small>参考系数</small></div
             ></div
           >
           <div class="mood-spectrum"><i></i><i></i><i></i><i></i><i></i><i></i></div
           ><div class="spectrum-labels"><span>冰点 / 退潮</span><span>发酵 / 高潮</span></div>
           <div class="mood-factors"
             ><div
-              ><span>涨停家数</span><b>{{ mood?.factors.n_zt ?? '—' }}<small>家</small></b></div
+              ><span>日线估算涨停</span><b>{{ mood?.factors.n_zt ?? '—' }}<small>家</small></b></div
             ><div
-              ><span>点火溢价</span><b class="rose-text">{{ pct(mood?.factors.premium) }}</b></div
+              ><span>收盘溢价</span
+              ><b :class="(mood?.factors.premium ?? 0) < 0 ? 'green-text' : 'rose-text'">{{
+                pct(mood?.factors.premium)
+              }}</b></div
             ><div
-              ><span>市场宽度</span><b>{{ fmt(mood?.factors.ad) }}</b></div
+              ><span>涨跌家数比</span><b>{{ fmt(mood?.factors.ad) }}</b></div
             ><div
               ><span>最高连板</span
               ><b>{{ mood?.factors.max_streak ?? '—' }}<small>板</small></b></div
             ></div
           >
-          <p class="panel-note">{{ mood?.reasons?.[0] || '等待引擎生成情绪因子与市场周期判断' }}</p>
+          <p class="panel-note">{{
+            mood?.reasons?.[0] || (closeDate ? `等待 ${closeDate} 收盘数据` : '等待交易日历')
+          }}</p>
         </section>
       </aside>
 
@@ -627,24 +784,39 @@
                     : scanData?.market_regime?.label || '等待市场快照'
                 }}</span></h2
               ><p
-                >洗盘反包 · 涨停回调 · 强势续攻<br />{{ dataDate }} ·
-                {{ marketSignals.length }} 条策略信号</p
+                >{{ enabledNames
+                }}<template v-if="scanData?.market_regime?.date">
+                  · 指数 {{ normalizeDate(scanData.market_regime.date) }}</template
+                ><br />{{ dataDate }} ·
+                {{ complete ? marketSignals.length + ' 条策略信号' : '等待有效结果' }}<br />
+                扫描溢价 {{ pct(scanData?.ignition?.median) }} / 门槛
+                {{ pct(scanData?.ignition?.threshold) }} · 涨停
+                {{ scanData?.ignition?.today_zt ?? '—' }} 家</p
               ><div class="radar-state"
                 ><span class="status-light"></span
                 >{{
-                  demo
-                    ? '演示雷达运行中'
+                  warnings
+                    ? `缺少${warnings}数据`
                     : scanRunning
-                      ? '正在扫描候选标的'
-                      : trading
-                        ? '交易时段 · 等待信号更新'
-                        : '快照监测 · 等待交易时段'
+                      ? '扫描中'
+                      : scanData?.outcome === 'paused'
+                        ? '策略暂停 · 详见候选池'
+                        : scanData?.outcome === 'failed'
+                          ? '扫描失败'
+                          : scanData?.ignition?.ignited
+                            ? scanData.ignition.size_tier_label
+                            : complete
+                              ? '扫描快照'
+                              : '等待扫描'
                 }}</div
               ><div class="radar-run-info"
                 ><span
                   >最近扫描 <b>{{ timeOnly(scanData?.last_scan) }}</b></span
                 ><span
-                  >耗时 <b>{{ scanData ? fmt(scanData.last_duration, 1) + 's' : '—' }}</b></span
+                  >耗时
+                  <b>{{
+                    scanData?.last_scan && !scanRunning ? fmt(scanData.last_duration, 1) + 's' : '—'
+                  }}</b></span
                 ></div
               ></div
             >
@@ -667,7 +839,8 @@
                 ><div class="radar-core"><Aim /></div></div
               ><span class="radar-coordinate coord-top">N / 000</span
               ><span class="radar-coordinate coord-bottom"
-                >SIGNAL FIELD · {{ String(marketSignals.length).padStart(2, '0') }}</span
+                >SIGNAL FIELD ·
+                {{ complete ? String(marketSignals.length).padStart(2, '0') : '—' }}</span
               >
             </div>
           </div>
@@ -682,7 +855,7 @@
         <section class="terminal-panel candidates-panel">
           <div class="panel-heading"
             ><h2
-              ><i></i>策略候选池 <em>{{ filteredSignals.length }}</em></h2
+              ><i></i>策略候选池 <em>{{ complete ? filteredSignals.length : '—' }}</em></h2
             ><button class="panel-link" @click="go('opportunity')">查看全部 <TopRight /></button
           ></div>
           <div class="candidate-toolbar"
@@ -708,8 +881,8 @@
             ><table class="candidate-table"
               ><thead
                 ><tr
-                  ><th>标的 / 代码</th><th>命中策略</th><th>现价</th><th>涨跌幅</th><th>量比</th
-                  ><th>状态</th></tr
+                  ><th>标的 / 代码</th><th>命中策略</th><th>扫描价</th><th>扫描涨跌幅</th
+                  ><th>量比 / 换手</th><th>状态</th></tr
                 ></thead
               ><tbody
                 ><tr
@@ -721,7 +894,10 @@
                   @keydown.enter="selectedKey = signalKey(signal)"
                   ><td
                     ><strong>{{ signal.name }}</strong
-                    ><small>{{ signal.code }} · {{ normalizeDate(signal.date) }}</small></td
+                    ><small
+                      >{{ signal.code }} ·
+                      {{ quoteTime(signal.quote_time) || normalizeDate(signal.date) }}</small
+                    ></td
                   ><td
                     ><span class="strategy-tag">{{ signal.strategy }}</span></td
                   ><td class="numeric">{{ fmt(signal.price) }}</td
@@ -729,14 +905,20 @@
                     class="numeric"
                     :class="signal.change_pct >= 0 ? 'rose-text' : 'green-text'"
                     >{{ pct(signal.change_pct) }}</td
-                  ><td class="numeric">{{ fmt(signal.volume_ratio) }}</td
+                  ><td class="numeric"
+                    >{{ fmt(signal.volume_ratio)
+                    }}<small>{{
+                      signal.turnover == null ? '—' : fmt(signal.turnover) + '%'
+                    }}</small></td
                   ><td
                     ><span
                       class="signal-tag"
                       :class="signal.stage === 'trigger' ? 'trigger' : 'watch'"
                       ><i></i
                       >{{
-                        signal.stage_label || (signal.stage === 'trigger' ? '已触发' : '观察中')
+                        exitCodes.has(signal.code)
+                          ? '持仓要跑'
+                          : signal.stage_label || (signal.stage === 'trigger' ? '已触发' : '观察中')
                       }}</span
                     ></td
                   ></tr
@@ -748,13 +930,21 @@
                   ? '没有符合筛选条件的标的'
                   : loading
                     ? '正在连接你的指标引擎…'
-                    : '暂无候选信号，等待指标命中'
+                    : scanNote
               }}</p
-              ><span>可启动扫描，或切换演示预览完整大屏</span></div
+              ><span>{{
+                warnings ? `缺少${warnings}数据` : '可启动扫描，或切换演示预览完整大屏'
+              }}</span></div
             ></div
           >
           <div class="candidate-footer"
-            ><span><i class="status-light"></i>按引擎原始顺序展示 · 点击标的查看走势</span
+            ><span
+              ><i class="status-light"></i
+              >{{
+                warnings
+                  ? `缺少${warnings}数据 · 仅供观察`
+                  : (marketSignals.length && scanData?.note) || '按扫描顺序展示 · 点击查看走势'
+              }}</span
             ><span>观察信号不等于买点</span></div
           >
         </section>
@@ -769,7 +959,11 @@
           <div class="alerts-scroll" aria-live="polite">
             <article v-for="item in buyItems" :key="item.code" class="trade-alert buy-alert"
               ><div class="alert-top"
-                ><span><TopRight />买入候选</span><time>{{ timeOnly(item.quote_time) }}</time></div
+                ><span
+                  ><TopRight />{{
+                    exitCodes.has(item.code) ? '持仓要跑 · 风控优先' : '买入候选'
+                  }}</span
+                ><time>{{ timeOnly(item.quote_time) }}</time></div
               ><div class="alert-stock"
                 ><h3
                   >{{ item.name }}<small>{{ item.code }}</small></h3
@@ -793,8 +987,9 @@
               :key="`${item.code}-${item.strategy}-${item.level}-${item.time}`"
               class="trade-alert sell-alert"
               ><div class="alert-top"
-                ><span><BottomRight />卖出{{ item.level }}</span
-                ><time>{{ timeOnly(item.time) }}</time></div
+                ><span
+                  ><BottomRight />{{ item.exit_alert ? '要跑 · ' : '卖出' }}{{ item.level }}</span
+                ><time>{{ quoteTime(item.quote_time) || timeOnly(item.time) }}</time></div
               ><div class="alert-stock"
                 ><h3
                   >{{ item.name }}<small>{{ item.code }}</small></h3
@@ -806,9 +1001,15 @@
               ></article
             >
             <div v-if="!buyItems.length && !sellData.length" class="screen-empty alert-empty"
-              ><CircleCheck /><p>{{ trading ? '等待当日买卖信号' : '今日暂无有效买卖提示' }}</p
+              ><CircleCheck /><p>{{
+                !riskReady
+                  ? `持仓风控 · ${riskLabel}`
+                  : trading
+                    ? '等待当日买卖信号'
+                    : '今日暂无有效买卖提示'
+              }}</p
               ><span>{{
-                intraData?.gate || intraData?.error || '买入看当日确认，卖出看持仓纪律'
+                intraData?.gate || intraData?.error || '弱转强仅看有效确认，持仓展示当日提醒记录'
               }}</span></div
             >
           </div>
@@ -855,8 +1056,15 @@
           ><h2
             ><i></i>标的走势 <em>{{ selected?.name || '待选择' }} {{ selected?.code }}</em></h2
           ><span
-            >{{ demo ? '示例走势' : '近 60 日日线' }} / <b class="cyan-text">收盘</b> /
-            <b class="violet-text">MA20</b></span
+            >{{
+              demo
+                ? '示例走势'
+                : chartRows.length &&
+                    normalizeDate(chartRows.at(-1)?.date) === normalizeDate(selected?.date)
+                  ? '近 60 日日线（含扫描快照）'
+                  : '历史日线（不含扫描快照）'
+            }}
+            / <b class="cyan-text">收盘 / 扫描价</b> / <b class="violet-text">MA20</b></span
           ></div
         >
         <div class="chart-body"
@@ -868,7 +1076,9 @@
               pct(selected?.change_pct)
             }}</span
             ><small>{{
-              selected ? normalizeDate(selected.date) : '点击候选标的加载真实日线'
+              selected
+                ? `扫描 ${normalizeDate(selected.date)} ${quoteTime(selected.quote_time)}`
+                : '点击候选标的加载日线'
             }}</small
             ><span class="chart-reason">{{
               selected?.reasons?.[0] || '等待信号进入候选池'
@@ -932,9 +1142,15 @@
               >{{ autoRefresh ? '30s 自动' : '已暂停'
               }}<i :class="{ enabled: autoRefresh }"></i></button></div
           ><div
-            ><span><Compass />后台盯盘</span
+            ><span><Compass />标的池盯盘</span
             ><b>{{
-              demo ? '演示运行中' : monitor?.running ? '运行中' : monitor ? '未开启' : '未连接'
+              demo
+                ? '演示运行中'
+                : monitor?.running && monitor.enabled
+                  ? '运行中'
+                  : monitor
+                    ? '未开启'
+                    : '未连接'
             }}</b></div
           ><div
             ><span><Message />邮件通道</span

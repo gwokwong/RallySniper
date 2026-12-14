@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import math
 import smtplib
 import socket
 import ssl
@@ -81,6 +82,20 @@ def _addr_list(raw: str) -> list[str]:
     return uniq
 
 
+def _quote_display(s: dict[str, Any]) -> tuple[str, str, str]:
+    try:
+        change = float(s.get("change_pct"))
+    except (TypeError, ValueError):
+        change = math.nan
+    change_text = f"{change:+.2f}%" if math.isfinite(change) else "--"
+    color = "#666" if not math.isfinite(change) else "#c62828" if change >= 0 else "#2e7d32"
+    stamp = str(s.get("quote_time") or "")
+    when = s.get("date") or ""
+    if len(stamp) == 14 and stamp.isdigit():
+        when = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[8:10]}:{stamp[10:12]}:{stamp[12:]}"
+    return change_text, color, when
+
+
 def build_email_html(title: str, content: str,
                      signals: list[dict[str, Any]]) -> str:
     """构造主升浪提醒的 HTML 邮件正文，按阶段着色。
@@ -92,9 +107,8 @@ def build_email_html(title: str, content: str,
     td = "padding:8px;border:1px solid #e0e0e0"
     rows = ""
     for s in signals[:30]:
-        change = s.get("change_pct", 0)
-        change = 0 if change is None else float(change)
-        color = "#c62828" if change >= 0 else "#2e7d32"  # 中国习惯：红涨绿跌
+        change_text, color, when = _quote_display(s)
+        as_of = f"<br><small>{when}</small>" if when else ""
         stage = s.get("stage", "")
         label = s.get("stage_label", "")
         if not label:
@@ -129,8 +143,8 @@ def build_email_html(title: str, content: str,
             f"<td style='{td};white-space:nowrap;font-weight:600'>{s.get('strategy', '')}</td>"
             f"<td style='{td}'>{s.get('code', '')}</td>"
             f"<td style='{td}'>{s.get('name', '')}</td>"
-            f"<td style='{td};text-align:right'>{s.get('price', '')}</td>"
-            f"<td style='{td};text-align:right;color:{color}'>{change:+.2f}%</td>"
+            f"<td style='{td};text-align:right'>{s.get('price') or '--'}{as_of}</td>"
+            f"<td style='{td};text-align:right;color:{color}'>{change_text}</td>"
             f"{extra}"
             f"<td style='{td}'>{' + '.join(str(x) for x in reasons)}</td>"
             "</tr>"
@@ -160,7 +174,7 @@ def build_email_html(title: str, content: str,
           <th style="{td}">战法</th>
           <th style="{td}">代码</th>
           <th style="{td}">名称</th>
-          <th style="{td}">现价</th>
+          <th style="{td}">价格 / 数据时间</th>
           <th style="{td}">涨跌幅</th>
           {extra_head}
           <th style="{td}">命中理由</th>
@@ -248,6 +262,9 @@ def _connect(channel: NotifierConfig, mode: str, timeout: float) -> smtplib.SMTP
 
 def _build_message(channel: NotifierConfig, title: str, content: str,
                    signals: list[dict[str, Any]], rcpts: list[str]) -> EmailMessage:
+    # 旧版纪律卡的涨幅是持仓盈亏，仅保留正文，不能与真实行情混排。
+    signals = [dict(s, name=s.get("code", "")) if str(s.get("name")).strip() == "操作纪律" else s
+               for s in signals if s.get("strategy") != "操作纪律" and s.get("stage_label") != "纪律卡"]
     msg = EmailMessage()
     from_addr = (channel.smtp_user or channel.mail_from or "").strip()
     # 显示名与地址不能填反：早期版本把 mail_from（常为中文名）当地址传给
@@ -260,12 +277,14 @@ def _build_message(channel: NotifierConfig, title: str, content: str,
     msg["From"] = formataddr((display_name, from_addr))
     msg["To"] = ", ".join(rcpts)
     plain = content
-    sig_lines = [
-        f"- [{s.get('stage_label') or s.get('strategy', '')}] "
-        f"{s.get('code', '')} {s.get('name', '')} "
-        f"{s.get('signal') or '；'.join(str(x) for x in (s.get('reasons') or [])) or ''}"
-        for s in signals[:30]
-    ]
+    sig_lines = []
+    for s in signals[:30]:
+        change, _, when = _quote_display(s)
+        sig_lines.append(
+            f"- [{s.get('stage_label') or s.get('strategy', '')}] "
+            f"{s.get('code', '')} {s.get('name', '')} {when} {s.get('price') or '--'} {change} "
+            f"{s.get('signal') or '；'.join(str(x) for x in (s.get('reasons') or [])) or ''}"
+        )
     if sig_lines:
         plain = content + "\n\n" + "\n".join(sig_lines)
     msg.set_content(plain or "（无正文）")

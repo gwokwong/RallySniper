@@ -26,6 +26,7 @@ C. 配置与调度
 import json
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from unittest import mock as um
 
@@ -52,7 +53,7 @@ cfgmod.CONFIG_FILE = TMP / "config.json"
 cfgmod._config = None
 dw.WATCH_FILE = TMP / "duanban_watch.json"
 
-EFF = {"date": "2026-12-10", "market_status": "trading"}
+EFF = {"date": "2026-12-10", "session_date": "20261210", "market_status": "trading"}
 PREV = "2026-12-09"
 
 POOL = [
@@ -70,6 +71,8 @@ Q_REFRESH = {
     "600005": {"name": "ST戊", "price": 5.0, "change_pct": 2.0, "amount": 6e8, "high": 5.2},
     "600006": {"name": "己", "price": 9.01, "change_pct": -9.9, "amount": 6e8, "high": 10.0},
 }
+for q in Q_REFRESH.values():
+    q.update(pre_close=q["price"] / (1 + q["change_pct"] / 100), quote_time="20261210150000")
 KLINE = pd.DataFrame({"volume": [1e6] * 6})
 
 # ----------------------------- A. refresh -----------------------------
@@ -115,12 +118,16 @@ def fake_notify(title, body, sigs=None, **kw):
     SENT.append((title, body))
 
 
-AUCTION_EFF = {"date": "2026-12-11", "market_status": "pre_market"}   # 次日竞价
-with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(AUCTION_EFF)), \
+for q in Q_AUCTION.values():
+    q.update(open=q["price"], quote_time="20261211092500")
+AUCTION_EFF = {"date": "2026-12-10", "session_date": "20261211", "market_status": "pre_open"}   # 次日竞价
+with um.patch.object(ds, "datetime", wraps=datetime) as clock, \
+     um.patch.object(ds, "effective_trading_date", lambda now=None: dict(AUCTION_EFF)), \
      um.patch.object(ds, "previous_trading_date", lambda: "2026-12-10"), \
      um.patch.object(ds, "spot_quote_map", lambda codes: {c: Q_AUCTION[c] for c in codes if c in Q_AUCTION}), \
      um.patch.object(notifications, "add", fake_notify), \
      um.patch.object(notifier, "broadcast", lambda cfg, t, b, s: SENT.append((t, b))):
+    clock.now.return_value = datetime(2026, 12, 11, 9, 27)
     r1 = dw.auction_check(push=True)
 kinds = {a["code"]: a["kind"] for a in r1["alerts"]}
 check("秒板档（gap≥5）", kinds.get("600001") == "弱转强·秒板档", str(r1["alerts"]))
@@ -128,16 +135,19 @@ check("主档（gap 2~5）", kinds.get("600006") == "弱转强·主档", str(kin
 check("观察档（gap 0~2）", kinds.get("600007") == "弱转强·观察", str(kinds))
 check("低开不提醒", "600008" not in kinds, str(kinds))
 check("推送含通知与邮件", len(SENT) >= 2, str(len(SENT)))
-with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(AUCTION_EFF)), \
+with um.patch.object(ds, "datetime", wraps=datetime) as clock, \
+     um.patch.object(ds, "effective_trading_date", lambda now=None: dict(AUCTION_EFF)), \
      um.patch.object(ds, "previous_trading_date", lambda: "2026-12-10"), \
      um.patch.object(ds, "spot_quote_map", lambda codes: {c: Q_AUCTION[c] for c in codes if c in Q_AUCTION}):
+    clock.now.return_value = datetime(2026, 12, 11, 9, 27)
     r2 = dw.auction_check(push=False)
 check("同日去重", not r2["alerts"], str(r2["alerts"]))
 with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(EFF)), \
      um.patch.object(ds, "previous_trading_date", lambda: "2026-12-09"):
     r3 = dw.auction_check(push=False)
 check("生成日不触发", r3.get("reason") == "生成日不触发", str(r3))
-with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(AUCTION_EFF)), \
+with um.patch.object(ds, "datetime", wraps=datetime) as clock, \
+     um.patch.object(ds, "effective_trading_date", lambda now=None: dict(AUCTION_EFF)), \
      um.patch.object(ds, "previous_trading_date", lambda: "2026-12-08"):
     r4 = dw.auction_check(push=False)
 check("名单过期不触发", r4.get("reason") == "观察名单过期", str(r4))

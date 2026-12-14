@@ -16,19 +16,23 @@ export interface ScanSnapshot {
   last_scan: string | null
   last_duration: number
   scan_date: string | null
-  market_regime?: { label?: string; bull?: boolean; degraded?: boolean }
-  ignition?: { label?: string; tier?: string; premium?: number }
-}
-
-export interface ScreenStrategy {
-  key: string
-  name: string
-  enabled: boolean
-  direction: string
+  outcome?: 'pending' | 'failed' | 'paused' | 'complete'
+  note?: string
+  warnings?: string[]
+  run_mode?: string
+  market_regime?: { date?: string; label?: string; bull?: boolean; degraded?: boolean }
+  ignition?: {
+    median?: number
+    threshold?: number
+    today_zt?: number
+    size_tier_label?: string
+    ignited?: boolean
+  }
 }
 
 export interface MonitorStatus {
   running: boolean
+  enabled: boolean
   last_scan: string | null
   interval: number
   email_configured: boolean
@@ -38,10 +42,13 @@ export interface SellStatus {
   enabled: boolean
   holdings: string[]
   last_scan: string | null
+  scan_date?: string
+  checked_count?: number
 }
 
 export interface TdxSnapshot {
   date: string
+  window?: number
   computing?: boolean
   signals: Record<string, { signal: string; days_ago: number }[]>
 }
@@ -57,7 +64,12 @@ const quiet = { showErrorMessage: false, timeout: 20000 }
 export const screenApi = {
   market: () => request.get<MarketStatus>({ ...quiet, url: '/api/market/status' }),
   scan: () =>
-    request.get<{ snapshot: ScanSnapshot; signals: MarketSignal[] }>({
+    request.get<{
+      snapshot: ScanSnapshot
+      signals: MarketSignal[]
+      strategies: string[]
+      run_mode: string
+    }>({
       ...quiet,
       url: '/api/market/signals'
     }),
@@ -68,7 +80,6 @@ export const screenApi = {
   intraday: () => request.get<IntradayWzqStatus>({ ...quiet, url: '/api/wzq/intraday' }),
   sentiment: () => request.get<SentimentPanel>({ ...quiet, url: '/api/sentiment/panel' }),
   tdx: () => request.get<TdxSnapshot>({ ...quiet, url: '/api/tdx/latest' }),
-  strategies: () => request.get<ScreenStrategy[]>({ ...quiet, url: '/api/mainwave/strategies' }),
   notices: () =>
     request.get<{ items: NoticeItem[] }>({
       ...quiet,
@@ -82,7 +93,14 @@ export const screenApi = {
       params: { days: 60 }
     }),
   runScan: () =>
-    request.post<{ success: boolean; reason?: string; error?: string }>({
+    request.post<{
+      success: boolean
+      reason?: string
+      error?: string
+      note?: string
+      paused_by_ignition?: boolean
+      paused_by_regime?: boolean
+    }>({
       showErrorMessage: false,
       url: '/api/market/scan?push=false',
       timeout: 180000

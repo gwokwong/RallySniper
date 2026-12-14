@@ -1,7 +1,7 @@
 """弱转强观察池：收盘后筛出当日「巨量炸板」名单，供次日竞价人工判断。
 
 口径（量化野哥弱转强的「弱」——纯观察提醒，不构成买卖信号）：
-- 炸板：盘中触及涨停价（high≥昨收×(1+阈值)×0.999）但收盘未封住
+- 炸板：盘中触及涨停价但收盘未封住
 - 烂板：收盘距当日最高 ≥1.5%（收盘离板，非贴板秒封回落）
 - 巨量：量比 ≥2.5（行情源无量比且降级时退化为不过滤量，标注降级）
 - 范围：随市场筛选配置（主板/科创/创业、价格区间、剔ST）
@@ -15,7 +15,7 @@ import threading
 from datetime import datetime
 from typing import Any
 
-from . import datasource as ds, mainwave, notifications, notifier
+from . import datasource as ds, notifications, notifier
 from .config import load_config
 
 
@@ -59,7 +59,10 @@ def scan_watch_pool(cfg=None) -> dict[str, Any]:
     try:
         eff = ds.effective_trading_date()
         mfilter = cfg.market_filter
-        quotes = ds.spot_quote_map()
+        if eff["market_status"] in ("trading", "lunch"):
+            return {"success": False, "error": "等待收盘行情"}
+        codes = [c for c in ds.stock_code_names() if c.startswith(("60", "00", "68", "30"))]
+        quotes = ds.fresh_quote_map(codes, eff["date"])
         if not quotes:
             return {"success": False, "error": "行情快照不可用，稍后重试"}
         rows: list[dict[str, Any]] = []
@@ -87,10 +90,9 @@ def scan_watch_pool(cfg=None) -> dict[str, Any]:
             vr = q.get("volume_ratio")
             if not pre or not high or pct is None:
                 continue
-            th = mainwave._limit_up_threshold(code, nm)
-            limit_price = pre * (1 + th / 100)
-            touched = high >= limit_price * 0.999
-            sealed = price >= high * 0.995 and pct >= th - 0.4
+            limit_price = ds.limit_price(code, pre)
+            touched = high == limit_price
+            sealed = price == limit_price
             if not touched or sealed:
                 continue
             if price > high * 0.985:   # 收盘贴板，非烂板
@@ -136,7 +138,7 @@ def run_watch(push: bool = True) -> dict[str, Any]:
     eff_label = ds._date_label(r["trade_date"])
     if not rows:
         if push:
-            _notify(r, "【弱转强观察池】今日无巨量炸板标的",
+            _notify("【弱转强观察池】今日无巨量炸板标的",
                     f"{eff_label} 收盘扫描：无符合条件的巨量炸板标的（量比≥2.5 触板未封且收盘离板）。")
         return {**r, "pushed_channels": 0}
     parts = [f"{x['name']}({x['code']}) 量比{x['volume_ratio'] or '--'} 收{round(x['close_off_high'], 1)}%"

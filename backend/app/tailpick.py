@@ -204,6 +204,10 @@ def strategy_candidates(hot: set[str] | None = None,
     except Exception as exc:  # noqa: BLE001
         print(f"[tailpick] tdx 信号不可用: {exc}")
         sig_all = {}
+    eff = ds.effective_trading_date()
+    expected = eff.get("previous_date") if eff.get("market_status") in ("trading", "lunch") else eff["date"]
+    if str(sig_all.get("date")).replace("-", "") != expected.replace("-", ""):
+        return []
     by_code: dict[str, dict[str, Any]] = sig_all.get("signals") or {}
 
     cand: dict[str, dict[str, Any]] = {}
@@ -227,7 +231,7 @@ def strategy_candidates(hot: set[str] | None = None,
         hot = hot_board_codes()
     if yzt is None:
         yzt = yesterday_zt_streaks()
-    quotes = ds.spot_quote_map(list(cand)) or {}
+    quotes = ds.fresh_quote_map(list(cand), eff["date"])
     out: list[dict[str, Any]] = []
     for code, sig in cand.items():
         q = quotes.get(code) or {}
@@ -247,7 +251,7 @@ def strategy_candidates(hot: set[str] | None = None,
             continue
         out.append({
             "code": code, "name": name, "price": price, "pct": round(pct, 2),
-            "amount_yi": amount_yi,
+            "amount_yi": amount_yi, "quote_time": q.get("quote_time"),
             "vr": _f(q.get("volume_ratio")), "turnover": _f(q.get("turnover")),
             "signal": sig["label"], "days_ago": sig["days_ago"], "sig_score": sig["score"],
             "pool": "strategy", "price_pen": max(0.0, price / PRICE_SOFT_MAX - 1),
@@ -385,7 +389,7 @@ def etf_advice() -> dict[str, list[dict[str, Any]]]:
     review: list[dict[str, Any]] = []
     for code, p in pool.items():
         f = funds.get(code) or {}
-        live = _f(f.get("price")) or _f(p.get("price"))
+        live = _f(f.get("price"))
         score, pct = _f(f.get("score")), _f(f.get("pct"))
         in_pos = bool(p.get("in_position"))
         if live is None:
@@ -474,7 +478,20 @@ def compose(label: str) -> dict[str, Any] | None:
             tech = technical_candidates(
                 exclude={x["code"] for x in picked}, hot=hot, yzt=yzt,
                 bands=((lo, hi, label),), limit=max(need, 24))
-            added = tech[:need]
+            # 全市场榜只做初筛，发信前按带时间的行情复核档位与成交额。
+            quotes = ds.fresh_quote_map([x["code"] for x in tech], today)
+            added = []
+            for x in tech:
+                q = quotes.get(x["code"])
+                if not q or not lo <= q["change_pct"] < hi or (q.get("amount") or 0) < MIN_AMOUNT:
+                    continue
+                amount_yi = round(q["amount"] / 1e8, 2)
+                if _is_weak_mao(x["code"], q["change_pct"], amount_yi) or _sealed(q, x["code"]):
+                    continue
+                added.append({**x, "price": q["price"], "pct": q["change_pct"], "amount_yi": amount_yi,
+                              "vr": q.get("volume_ratio"), "turnover": q.get("turnover"), "quote_time": q["quote_time"]})
+                if len(added) == need:
+                    break
             if not added:
                 continue
             picked += added
@@ -560,7 +577,9 @@ def push(label: str = "尾盘") -> dict[str, Any]:
             ys = s.get("yzt_streak")
             if ys:
                 lead += f"·昨日{'%d连板' % ys if ys >= 2 else '涨停'}分歧"
-            body += (f"\n- {s['name']}({s['code']}) 现价 {s['price']}（{s['pct']:+.2f}%）"
+            stamp = s.get("quote_time")
+            when = f"{stamp[8:10]}:{stamp[10:12]}:{stamp[12:]} " if stamp else ""
+            body += (f"\n- {s['name']}({s['code']}) {when}扫描价 {s['price']}（{s['pct']:+.2f}%）"
                      f"｜信号 {s['signal']}"
                      + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
                      + f"｜成交额 {s['amount_yi']}亿"

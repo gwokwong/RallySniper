@@ -82,7 +82,7 @@ check("bonus: 昨日首板分歧轻罚", tp.leader_bonus("600001", 5.0, 8.0, set
 # ----------------------------- B. 策略池排序 -----------------------------
 print("\n[B] 策略池排序")
 
-TDX = {"signals": {
+TDX = {"date": "2026-11-30", "signals": {
     "600001": [{"signal": "鬼手买进A", "days_ago": 0}],  # 龙头：12亿+6.5%+热门题材
     "600002": [{"signal": "鬼手买进A", "days_ago": 0}],  # 普通：8亿+4%
     "600003": [{"signal": "鬼手买进A", "days_ago": 0}],  # 连板分歧：8亿+4%+昨日3板
@@ -91,7 +91,7 @@ TDX = {"signals": {
 
 
 def q(code, price, pct, amount, name="X"):
-    return {"code": code, "name": name, "price": price, "change_pct": pct,
+    return {"quote_time": "20261130150000", "code": code, "name": name, "price": price, "change_pct": pct,
             "amount": amount, "high": price * 1.01,
             "volume_ratio": 1.5, "turnover": 5.0, "pre_close": price / (1 + pct / 100)}
 
@@ -102,7 +102,8 @@ QUOTES = {
     "600003": q("600003", 8.0, 4.0, 8e8, "分歧丙"),
     "600004": q("600004", 5.0, 1.0, 3e8, "杂毛丁"),
 }
-p = [patch(tdxwatch, "latest_signals", lambda *a, **k: dict(TDX)),
+p = [patch(ds, "effective_trading_date", lambda: {"date": "20261130"}),
+     patch(tdxwatch, "latest_signals", lambda *a, **k: dict(TDX)),
      patch(ds, "spot_quote_map", lambda codes: {c: QUOTES[c] for c in codes if c in QUOTES}),
      patch(tp, "hot_board_codes", lambda *a, **k: {"600001"}),
      patch(tp, "yesterday_zt_streaks", lambda *a, **k: {"600003": 3})]

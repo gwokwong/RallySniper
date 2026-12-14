@@ -12,7 +12,7 @@ export const demoSnapshot: ScanSnapshot = {
   last_duration: 86.4,
   scan_date: demoDate,
   market_regime: { bull: true, label: '站上 MA20' },
-  ignition: { label: '点火确认', tier: '试错', premium: 2.36 }
+  ignition: { ignited: true, median: 3.36, threshold: 3, today_zt: 67, size_tier_label: '试错档' }
 }
 
 export const demoSignals: MarketSignal[] = [
@@ -89,7 +89,7 @@ export const demoSentiment: SentimentPanel = {
   coef: 1,
   reasons: ['点火溢价回升，量能温和放大'],
   factors: {
-    premium: 2.36,
+    premium: 3.36,
     n_zt: 67,
     max_streak: 5,
     bomb_rate: 22.4,

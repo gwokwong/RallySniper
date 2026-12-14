@@ -88,7 +88,9 @@ def refresh() -> dict[str, Any]:
         _save(state)
         return {"success": True, "date": today, "kept": 0, "total": 0, "note": "昨日无连板≥2涨停"}
     codes = list(cand)
-    quotes = ds.spot_quote_map(codes) or {}
+    quotes = ds.fresh_quote_map(codes, today)
+    if not quotes:
+        return {"success": False, "reason": "缺少有效收盘行情"}
     from . import tailpick as _tp
     items: list[dict[str, Any]] = []
     for code in codes:
@@ -138,7 +140,7 @@ def auction_check(push: bool = True) -> dict[str, Any]:
     """次日 9:27 竞价分层：高开幅度 → 秒板档/主档/观察；低开不提醒。"""
     global _alert_date, _alerted
     eff = ds.effective_trading_date()
-    today_raw = str(eff["date"])
+    today_raw = eff["session_date"]
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
     state = _load()
     if not state or not state.get("items"):
@@ -154,7 +156,7 @@ def auction_check(push: bool = True) -> dict[str, Any]:
 
     cfg = load_config()
     codes = [it["code"] for it in state["items"]]
-    quotes = ds.spot_quote_map(codes) or {}
+    quotes = ds.fresh_quote_map(codes, today, auction=True)
     alerts: list[dict[str, Any]] = []
     for it in state["items"]:
         q = quotes.get(it["code"]) or {}

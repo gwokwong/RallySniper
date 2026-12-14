@@ -258,7 +258,7 @@ def check(phase):
             lines.append(f"- 【{item['decision']}】{item['name']}({item['code']}) {'/'.join(item['sources'])}｜{price}｜{item['note']}{changed}")
             signals.append({"code": item["code"], "name": item["name"], "strategy": "竞价买入参考",
                             "stage": "watch", "stage_label": item["decision"], "price": item.get("price", ""),
-                            "change_pct": item.get("gap", 0), "reasons": [item["note"]]})
+                            "change_pct": item.get("gap"), "quote_time": item.get("quote_time"), "reasons": [item["note"]]})
         if not report["items"]:
             lines.append("今日无有效策略候选，不补入其他股票。")
         lines += state["errors"]

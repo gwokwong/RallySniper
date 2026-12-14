@@ -89,6 +89,8 @@ def build_panel(today: str | None = None) -> dict[str, Any]:
     today_raw = str(eff["date"])
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
     f = _today_factors(today)
+    if not f["vol_today"]:
+        return {"success": False, "date": today, "error": "当日收盘日线未就绪"}
     mom5 = replay.market_momentum(5).get(today)
     sent = replay.market_sentiment().get(today) or {}
     max_streak = int(sent.get("max_streak") or 0)
@@ -150,6 +152,8 @@ def push() -> dict[str, Any]:
     """收盘后推送情绪面板（15:18，每日简报）。"""
     cfg = load_config()
     p = build_panel()
+    if p.get("error"):
+        return p
     title = f"【情绪面板】{p['date']} {p['state']}（建议系数 ×{p['coef']}）"
     body = "因子读数：" + "｜".join(
         f"{k}={v}" for k, v in p["factors"].items()) + "\n判定：\n- " + "\n- ".join(p["reasons"])

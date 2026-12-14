@@ -198,7 +198,7 @@ def _tdx_job() -> None:
             lines.append(f"【⭐鬼手抄底·买进信号】{len(dips)} 只（回测7-11月485次：次日开盘买胜率71.8%/均+5.82%）")
             for x in dips[:15]:
                 star = "★持仓触发 " if x["code"] in holdings else ""
-                lines.append(f"- {star}{x['name']}({x['code']}) 现价{x['price']} {x['pct']:+.1f}%")
+                lines.append(f"- {star}{x['name']}({x['code']}) 收盘价{x['price']} {x['pct']:+.1f}%")
                 rows.append({"strategy": "鬼手抄底", "stage": "trigger", "stage_label": "⭐买进信号(回测72%胜率)",
                              "code": x["code"], "name": x["name"], "price": x["price"],
                              "change_pct": x["pct"], "reasons": ["深跌放量单日大涨8%+，仍处长期均线下方——超跌反弹结构"]})
@@ -208,7 +208,7 @@ def _tdx_job() -> None:
                          + (f"，其中持仓触发 {len(hi)} 只：{'、'.join(x['name'] for x in hi[:8])}" if hi else ""))
             for x in jians[:10]:
                 star = "★持仓触发 " if x["code"] in holdings else ""
-                lines.append(f"- {star}{x['name']}({x['code']}) 现价{x['price']} {x['pct']:+.1f}%")
+                lines.append(f"- {star}{x['name']}({x['code']}) 收盘价{x['price']} {x['pct']:+.1f}%")
                 rows.append({"strategy": "鬼手减仓", "stage": "watch", "stage_label": "⚠️减仓预警",
                              "code": x["code"], "name": x["name"], "price": x["price"],
                              "change_pct": x["pct"], "direction": "down",
@@ -216,7 +216,9 @@ def _tdx_job() -> None:
         if others:
             lines.append(f"【仅供参考⚠️回测无优势】鬼手买进A/B、三线超卖首现等 {len(others)} 条（不构成建议）")
             for x in others[:8]:
-                lines.append(f"- {x['name']}({x['code']}) {x['signal']} 现价{x['price']}")
+                lines.append(f"- {x['name']}({x['code']}) {x['signal']} 收盘价{x['price']}")
+        for row in rows:
+            row["date"] = r["date"]
         title = f"【盘尾指标预警】鬼手抄底 {len(dips)} 只 / 减仓预警 {len(jians)} 只"
         body = "\n".join(lines)
         # 信号验证闭环：抄底(trigger)落盘，减仓(watch)由 record_batch 过滤
@@ -290,7 +292,7 @@ def _lunch_review_job() -> None:
             lines.append("② 板块行情暂不可用")
         # ③ 晨盘候选异动
         try:
-            items = list(patternwatch.state.last_new or [])
+            items = list(patternwatch.state.last_new or []) if patternwatch.state.date == eff["date"] else []
             if items:
                 lines.append(f"③ 上午候选/形态异动 {len(items)} 条：" +
                              "、".join(f"{x.get('name')}({x.get('pattern')})" for x in items[:5]) +
@@ -302,18 +304,22 @@ def _lunch_review_job() -> None:
         # ④ 持仓快照（含表格行）
         rows = []
         holdings = [h for h in cfg2.holdings if len(h) == 6 and h.isdigit()]
+        labels = {}
         try:
-            quotes = ds.spot_quote_map(holdings) if holdings else {}
+            quotes = ds.fresh_quote_map(holdings, eff["date"]) if holdings else {}
+            names = ds.stock_code_names() if holdings else {}
             for h in holdings:
                 q = quotes.get(h) or {}
+                nm = next((str(n).strip() for n in (q.get("name"), names.get(h))
+                           if n and str(n).strip() not in ("", h, "操作纪律", "nan", "--")), h)
+                labels[h] = f"{nm}({h})" if nm != h else h
                 if not q.get("price"):
                     continue
-                nm = str(q.get("name") or h)
-                pct = float(q.get("change_pct") or 0)
-                lines.append(f"④ 持仓 {nm}({h}) 现价{q.get('price')} {pct:+.2f}%")
+                pct = q["change_pct"]
+                lines.append(f"④ 持仓 {labels[h]} 现价{q.get('price')} {pct:+.2f}%")
                 rows.append({"strategy": "持仓", "stage": "watch", "stage_label": "持仓",
                              "code": h, "name": nm, "price": q.get("price"),
-                             "change_pct": pct, "direction": "down" if pct < 0 else "up",
+                             "change_pct": pct, "quote_time": q["quote_time"], "direction": "down" if pct < 0 else "up",
                              "reasons": ["午盘快照"]})
         except Exception:
             lines.append("④ 持仓行情暂不可用")
@@ -327,16 +333,12 @@ def _lunch_review_job() -> None:
                 if not card.get("success"):
                     continue
                 lv = card.get("levels", {})
-                lines.append(f"【操作纪律·{h}｜成本 {cost:g}｜最新收盘 {card.get('last_close')}"
-                             f"（浮动 {card.get('pnl_pct'):+.2f}%）】")
+                lines.append(f"【操作纪律·{labels.get(h, h)}｜成本 {cost:g}｜{card.get('last_date')} 参考价 {card.get('last_close')}"
+                             f"（持仓浮动 {card.get('pnl_pct'):+.2f}%）】")
                 lines.append(f"   生命线 {lv.get('life_line')}｜软止损 {lv.get('soft_stop')}"
                              f"｜硬止损 {lv.get('hard_stop')}｜MA10 {lv.get('ma10')}｜第一压力 {lv.get('resist')}")
                 for rr in card.get("rules", []):
                     lines.append("   · " + rr)
-                rows.append({"strategy": "操作纪律", "stage": "watch", "stage_label": "纪律卡",
-                             "code": h, "name": h, "price": card.get("last_close"),
-                             "change_pct": card.get("pnl_pct") or 0,
-                             "reasons": list(card.get("rules", []))})
         except Exception as _pe:  # noqa: BLE001
             lines.append(f"（操作纪律卡生成失败：{str(_pe)[:40]}）")
         # ⑤ 午后展望
@@ -402,7 +404,7 @@ def _oversold_job() -> None:
             r = lanban.candidates()
             codes = [c["code"] for c in r.get("candidates", [])]
             if codes:
-                snap = ds.spot_quote_map(codes) or {}
+                snap = ds.fresh_quote_map(codes, eff["date"]) or {}
                 perf = []
                 for c in r.get("candidates", [])[:20]:
                     q = snap.get(c["code"]) or {}
@@ -457,25 +459,28 @@ def _lanban_evening_job() -> None:
                 break
             _time.sleep(5)
         r = lanban.candidates()
+        if r.get("date", "").replace("-", "") != ds.effective_trading_date()["date"]:
+            print("[scheduler] 烂板接力日线未更新，跳过推送")
+            return
         cands = r.get("candidates", [])
         if not cands:
             print("[scheduler] 烂板接力盘后: 无候选")
             return
         cfg2 = load_config()
         lines = [f"数据日：{r.get('date')}｜明日接力候选 {len(cands)} 只（按连板高度排序）",
-                 "接力确认价=今日涨停价；明日竞价/盘中触及确认价即封板接力（快车道45秒同步提醒）。"]
+                 "接力确认价=次日涨停参考价；明日竞价/盘中触及确认价即封板接力（快车道45秒同步提醒）。"]
         rows = []
         for c in cands[:15]:
             tag = "⭐二进三" if c["streak"] == 2 else ("⭐三进四" if c["streak"] == 3 else f"{c['streak']}板")
             grade, cond = lanban.seal_note(c)
-            lines.append(f"- {tag} {c['name']}({c['code']}) {c['industry']}｜昨收{c['t1_close']}"
-                         f"｜确认价 {c['limit_px']}｜量能{_pct_str(c.get('vol_ratio_1d'))}倍"
+            lines.append(f"- {tag} {c['name']}({c['code']}) {c['industry']}｜今日收盘{c['t1_close']}"
+                         f"｜确认价 {c['relay_px']}｜量能{_pct_str(c.get('vol_ratio_1d'))}倍"
                          f"｜换手{_pct_str(c.get('turnover_pct'))}%"
                          f"｜封板确定性【{grade}】")
             rows.append({"strategy": "烂板接力", "stage": "watch", "stage_label": tag,
                          "code": c["code"], "name": c["name"], "price": c["t1_close"],
-                         "change_pct": 0,
-                         "reasons": [f"确认价{c['limit_px']}（触及=封板接力）",
+                         "date": r["date"], "change_pct": c.get("change_pct"),
+                         "reasons": [f"确认价{c['relay_px']}（触及=封板接力）",
                                      f"量能{_pct_str(c.get('vol_ratio_1d'))}倍·换手{_pct_str(c.get('turnover_pct'))}%",
                                      f"封板确定性{grade}", f"行业{c['industry']}"]})
         lines.append("\n纪律（5 年打板回测口径）：明日竞价高开≥5% 才考虑（缩量锁仓板炸板率 25.5%、"
@@ -495,7 +500,7 @@ def _lanban_evening_job() -> None:
                              f"｜观察分{x['score']}")
                 rows.append({"strategy": "一进二观察", "stage": "watch", "stage_label": "超跌首板",
                              "code": x["code"], "name": x["name"], "price": x["close"],
-                             "change_pct": x["pct"],
+                             "change_pct": x["pct"], "date": x["date"],
                              "reasons": [f"距20日高{x['dist20h']}%", f"前5日{x['pre5']}%",
                                          f"量能{x['vr5']}倍", f"行业{x['industry']}"]})
         title = f"【烂板接力·次日候选】{len(cands)} 只（盘后名单）"
@@ -581,6 +586,8 @@ def _war_map_job() -> None:
         try:
             from . import tdxwatch as _tw
             lx = _tw.latest_signals(5)
+            if lx.get("date") != r["prev_date"]:
+                lx = {}
             nm_map = ds.stock_code_names()
             dip = []
             for c, v in (lx.get("signals") or {}).items():
@@ -594,7 +601,7 @@ def _war_map_job() -> None:
                     lines.append(f"- {x['name']}({x['code']}) {x['days_ago']}日前信号")
                     ghost_rows.append({"strategy": "鬼手抄底", "stage": "watch",
                                        "stage_label": "抄底信号", "code": x["code"],
-                                       "name": x["name"], "price": "", "change_pct": 0,
+                                       "name": x["name"], "price": "", "change_pct": None,
                                        "reasons": [f"{x['days_ago']}日前触发，5日反弹窗口有效"]})
         except Exception as _e:  # noqa: BLE001
             lines.append(f"\n（鬼手指标列表暂不可用：{str(_e)[:40]}）")
@@ -604,7 +611,7 @@ def _war_map_job() -> None:
         body = "\n".join(lines)
         rows = [{"strategy": "反包候选", "stage": "watch", "stage_label": "候选",
                  "code": c["code"], "name": c["name"], "price": c["prev_close"],
-                 "change_pct": 0,
+                 "date": r["prev_date"], "change_pct": c.get("change_pct"),
                  "reasons": [f"生命线{c['life_line']}（洗盘日{c['wash_date'][5:]}）", f"行业{c['industry']}"]}
                 for c in r.get("candidates", [])]
         rows.extend(ghost_rows)
@@ -849,7 +856,7 @@ def _etf_auction_fund_job() -> None:
     try:
         if ds.market_status()["status"] == "closed":
             return
-        tdate = ds.effective_trading_date()["date"]
+        tdate = ds.effective_trading_date()["session_date"]
         if not scanstore.claim_once(f"etf_auction_{tdate}"):
             return
         r = etfwatch.auction_fund()
@@ -929,7 +936,7 @@ def run_market_push(push_time: str | None = None, source: str = "系统定时") 
                                     f"（目标每只约 {al['capital'] / max(1, al['n_target']):g} 元，行业分散）")
                         for a in al["alloc"]:
                             conf = a.get("confidence_label") or ""
-                            content += (f"\n- ★ {a['name']}({a['code']}) 现价{a['price']}"
+                            content += (f"\n- ★ {a['name']}({a['code']}) 扫描价{a['price']}"
                                         f"｜{a['lots']}手={a['shares']}股≈{a['amount']:g}元"
                                         + (f"｜{conf}" if conf else ""))
                         content += (f"\n合计投入约 {al['invested']:g} 元，留存现金约 {al['residual']:g} 元，"
@@ -966,7 +973,7 @@ def run_market_push(push_time: str | None = None, source: str = "系统定时") 
                     fund = f"营收{'--' if ry is None else format(ry, '+.0f') + '%'}"
                     pp = "盈利" if s.get("profit_pos") else ("未知" if s.get("profit_pos") is None else "亏损")
                     conf = s.get("confidence_label") or ""
-                    content += (f"\n- ★ {s.get('name', '')}({s.get('code', '')}) 现价{s.get('price', '')}"
+                    content += (f"\n- ★ {s.get('name', '')}({s.get('code', '')}) 扫描价{s.get('price', '')}"
                                 f"｜{fund}｜{pp}｜{s.get('industry', '--')}"
                                 + (f"｜{conf}" if conf else ""))
 
@@ -986,7 +993,7 @@ def run_market_push(push_time: str | None = None, source: str = "系统定时") 
                     fund += f"｜{s['industry']}"
                 conf = s.get("confidence_label") or ""
                 content += (f"\n- {s.get('name', '')}({s.get('code', '')})【{s.get('strategy', '')}·"
-                            f"{s.get('stage_label', '放量启动')}】现价{s.get('price', '')}{fund}"
+                            f"{s.get('stage_label', '放量启动')}】扫描价{s.get('price', '')}{fund}"
                             + (f"｜{conf}" if conf else "")
                             + f"：{'；'.join(s.get('reasons', []))}")
         if ds.cache.is_degraded("fund_flow_map"):
@@ -1013,11 +1020,12 @@ def _mail_rows(signals: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]
             "code": s.get("code", ""),
             "name": s.get("name", ""),
             "price": s.get("price", "--"),
-            "change_pct": s.get("change_pct", 0),
+            "change_pct": s.get("change_pct"),
+            "quote_time": s.get("quote_time"), "date": s.get("date"),
             "volume_ratio": s.get("volume_ratio"),
             "turnover": s.get("turnover"),
             "net_inflow": s.get("net_inflow"),
-            "direction": "down",
+            "direction": "down", "strategy": s.get("strategy", ""),
             "stage_label": f"{s.get('level', '')}·{s.get('strategy', '')}",
             "reasons": s.get("reasons", []),
         })
@@ -1029,7 +1037,7 @@ def run_yesterday_push(push_time: str, source: str = "系统定时") -> dict[str
     result = yesterday.scan_yesterday(source=source)
     if not result.get("success"):
         return result
-    title, body, mail_rows = yesterday.brief_lines()
+    title, body, mail_rows = yesterday.brief_lines(result)
     notices = notifications.add(title, f"[{push_time}] {body}", mail_rows, kind="yesterday")
     cfg = load_config()
     pushed = 0
@@ -1065,7 +1073,8 @@ def run_sell_alert(mode: str) -> dict[str, Any]:
             label = "尾盘确认" if i == 0 else f"尾盘确认·第{i + 1}次提醒"
         else:
             label = "盘中预警" if mode == "intraday" else "尾盘确认"
-        title = f"【持仓卖出{label}】{len(signals)} 条风险信号"
+        urgent = "要跑 · " if any(s.get("exit_alert") for s in signals) else ""
+        title = f"【持仓卖出{label}】{urgent}{len(signals)} 条风险信号"
         if i == 0:
             body = "\n".join(
                 f"{s['name']}({s['code']}) {s['strategy']}：{' + '.join(s['reasons'])}"

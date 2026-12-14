@@ -80,7 +80,7 @@ def test_scores() -> None:
 # ----------------------------- 2. fund_profile -----------------------------
 def _micro(price=1.0, pct=2.0, high=None, abr=0.56, prem=0.2, vr=1.6, avg=0.99,
            out_v=5600, in_v=4400, weicha=100.0, volume=10000.0) -> dict:
-    return {"code": "512480", "name": "测试ETF", "price": price, "pre_close": price / (1 + pct / 100),
+    return {"quote_time": "20261130150000", "code": "512480", "name": "测试ETF", "price": price, "pre_close": price / (1 + pct / 100),
             "open": price, "volume": volume, "out_vol": out_v, "in_vol": in_v, "abr": abr,
             "avg_price": avg, "gap_to_avg": round((price / avg - 1) * 100, 3),
             "pct": pct, "high": high if high is not None else price, "low": price * 0.95,
@@ -136,6 +136,7 @@ def test_scan() -> None:
         "512480": _micro(price=0.843, pct=9.0, abr=0.56, prem=0.3, vr=1.8),
         "518880": _micro(price=7.44, pct=0.0, abr=0.45, prem=-0.1, vr=0.9),
     }
+    etfwatch.ds.effective_trading_date = lambda: {"date": "20261130"}
     r = etfwatch.fund_scan("pool")
     check("池内返回 2 只", r["n"] == 2, str(r["n"]))
     check("按资金分降序", r["items"][0]["score"] >= r["items"][1]["score"])
@@ -179,7 +180,7 @@ def test_alerts() -> None:
         "etf": type("E", (), {"enabled": True, "fund_enabled": True})(),
         "notification": None,
     })()
-    etfwatch.ds.effective_trading_date = lambda: {"date": "2026-11-30"}
+    etfwatch.ds.effective_trading_date = lambda: {"date": "2026-11-30", "session_date": "20261130"}
 
     r1 = etfwatch.fund_alerts()
     kinds = {a["code"]: a["kind"] for a in r1["alerts"]}
@@ -222,7 +223,7 @@ def test_auction() -> None:
             "etf": type("E", (), {"enabled": True, "auction_enabled": True})(),
             "notification": None,
         })()
-        etfwatch.ds.effective_trading_date = lambda: {"date": "2026-11-30"}
+        etfwatch.ds.effective_trading_date = lambda: {"date": "2026-11-30", "session_date": "20261130"}
         out = etfwatch.auction_fund(push=False)
         check("收盘后 window_ok=False", out["window_ok"] is False, str(out.get("window_ok")))
         check("收盘后不拿全天量冒充竞价量", out["items"] == [], str(out["items"])[:80])
@@ -240,9 +241,11 @@ def test_auction() -> None:
         }
         ds.etf_micro_map = lambda codes: {"512480": {
             "code": "512480", "name": "半导体ETF", "price": 0.812, "pre_close": 0.766,
-            "volume": 3.4e6, "premium": 0.1, "high": 0.812,
+            "open": 0.812, "quote_time": "20261130092501", "volume": 3.4e6, "premium": 0.1, "high": 0.812,
         }}
-        out2 = etfwatch.auction_fund(push=False)
+        from unittest.mock import patch
+        with patch.object(ds, "datetime", FakeIn):
+            out2 = etfwatch.auction_fund(push=False)
         check("竞价窗口内 window_ok=True", out2["window_ok"] is True)
         it = out2["items"][0]
         check("竞价涨幅按昨收计算", near(it["gap"], 6.01, 0.02), it["gap"])

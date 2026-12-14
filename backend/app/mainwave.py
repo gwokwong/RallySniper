@@ -790,14 +790,29 @@ STRATEGIES = [
 ]
 
 
+def scan_indicators(hist: pd.DataFrame, code: str, name: str, quote: dict | None) -> pd.DataFrame:
+    """扫描日按实际价格判断封板，历史形态继续沿用回测阈值。"""
+    d = _indicators(hist, code, name)
+    pre = (quote or {}).get("pre_close") or hist.iloc[-2]["close"]
+    limit = ds.limit_price(code, pre)
+    cur = d.iloc[-1]
+    d.at[d.index[-1], "limit_up"] = cur["close"] == limit and cur["high"] == limit
+    return d
+
+
 def analyze_stock(code: str, strategy_rules: dict[str, Any],
-                  spot_names: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                  spot_names: dict[str, str] | None = None, *,
+                  eff: dict | None = None, quote: dict | None = None) -> list[dict[str, Any]]:
     """对单只股票执行全部战法，返回命中的战法信号列表。"""
     hist = ds.stock_history(code)
     if hist is None or len(hist) < 30:
         return []
+    if eff:
+        hist = ds.scan_bars(hist, eff, quote or {})
+        if hist is None:
+            return []
     name = _name_of(code, spot_names if spot_names is not None else _spot_name_map())
-    d = _indicators(hist, code, name)
+    d = scan_indicators(hist, code, name, quote)
     out: list[dict[str, Any]] = []
     cur = d.iloc[-1]
 
@@ -838,6 +853,7 @@ def analyze_stock(code: str, strategy_rules: dict[str, Any],
             "stage": stage,
             "stage_label": stage_label,
             "date": str(cur["date"]),
+            "quote_time": (quote or {}).get("quote_time"),
             "price": round(float(cur["close"]), 2),
             "change_pct": round(float(cur["pct_change"]), 2),
             "reasons": res["reasons"],
@@ -877,10 +893,12 @@ def scan_watchlist(watchlist: list[str], strategy_rules: dict[str, Any] | None =
     enabled: 战法开关字典，如 {"量价突破": True, ...}，None 表示全部启用。
     """
     rules = strategy_rules or {}
+    eff = ds.effective_trading_date()
+    quotes = {} if eff["is_closed"] else ds.fresh_quote_map(watchlist, eff["date"])
     names = _spot_name_map()
     result: list[dict[str, Any]] = []
     for code in watchlist:
-        sigs = analyze_stock(code, rules, names)
+        sigs = analyze_stock(code, rules, names, eff=eff, quote=quotes.get(code))
         for s in sigs:
             if enabled is not None and not enabled.get(s["strategy"], False):
                 continue

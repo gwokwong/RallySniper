@@ -158,6 +158,8 @@ def poll_fast() -> dict[str, Any]:
     try:
         from . import tdxwatch
         lx = tdxwatch.latest_signals(5)
+        if eff.get("previous_date") and str(lx.get("date")).replace("-", "") != eff["previous_date"]:
+            lx = {}
         for c, v in (lx.get("signals") or {}).items():
             if any(x.get("signal") == "鬼手抄底" for x in v):
                 dip_codes.add(c)
@@ -168,7 +170,8 @@ def poll_fast() -> dict[str, Any]:
     try:
         from . import lanban as _lb
         for c in _lb.candidates().get("candidates", []):
-            lan_codes[c["code"]] = c
+            if not eff.get("previous_date") or str(c.get("date")).replace("-", "") == eff["previous_date"]:
+                lan_codes[c["code"]] = c
     except Exception:  # noqa: BLE001
         pass
     # 昨日涨停股（换手连板形成盯守）：今日开盘无板+放量+上午封板 → 买入窗口+明日烂板接力候选
@@ -179,14 +182,14 @@ def poll_fast() -> dict[str, Any]:
         if "-" not in today_s:
             today_s = f"{today_s[:4]}-{today_s[4:6]}-{today_s[6:8]}"
         prev_list = [x for x in dts if x < today_s]
-        if prev_list:
+        if prev_list and (not eff.get("previous_date") or prev_list[-1].replace("-", "") == eff["previous_date"]):
             hsb_codes = set(replay.lu_codes_on(prev_list[-1]))
     except Exception:  # noqa: BLE001
         pass
     watch = rev | dip_codes | set(lan_codes.keys()) | hsb_codes
     if not watch:
         return {"checked": True, "new": []}
-    quotes = ds.spot_quote_map(sorted(watch))
+    quotes = ds.fresh_quote_map(sorted(watch), today)
     if not quotes:
         return {"checked": True, "new": []}
     new: list[dict[str, Any]] = []
@@ -196,12 +199,12 @@ def poll_fast() -> dict[str, Any]:
         # 烂板接力·秒板确认（规则3/7：放量换手板才有合力；上午板才算；一字不打）
         if code in lan_codes and f"{code}:lanban" not in alerted:
             q_l = lan_codes[code]
-            limit_px = float(q_l.get("relay_px") or q_l["limit_px"])
+            limit_px = ds.limit_price(code, q["pre_close"])
             price_f = float(q.get("price") or 0)
             opened_lim = float(q.get("open") or 0) >= limit_px * 0.995
             vr_today = float(q.get("volume_ratio") or 0)
             now_h = int(now_hm.split(":")[0]) if now_hm else 12
-            if price_f >= limit_px * 0.995 and not opened_lim:
+            if price_f == limit_px and not opened_lim:
                 if now_h >= 13:
                     pass  # 下午板不打（规则7）
                 elif q_l["streak"] >= 4 and float(q.get("open") or 0) < float(q_l["t1_close"]):
@@ -213,7 +216,7 @@ def poll_fast() -> dict[str, Any]:
                     day_alerts += 1
                     tag = f"{q_l['streak']}进{q_l['streak'] + 1}"
                     new.append({"code": code, "name": str(q.get("name") or code), "pattern": f"烂板接力·{tag}封板",
-                                "price": round(price_f, 2), "pct": round(float(q.get("change_pct") or 0), 2),
+                                "price": round(price_f, 2), "pct": q["change_pct"],
                                 "vr": round(vr_today, 2),
                                 "detail": (f"昨日换手烂板（放量{q_l['vol_ratio_1d']}倍），今日放量封板（量比{vr_today:.1f}）"
                                            f"｜接力确认价{limit_px}｜回测封住5日均+8.65%（二进三）/ +4.12%（三进四可控）")})
@@ -221,19 +224,18 @@ def poll_fast() -> dict[str, Any]:
         # 昨日涨停股·换手连板形成（今日开盘无板+放量+上午封板）→ 买入窗口+明日烂板接力候选
         if (code in hsb_codes and code not in rev and code not in dip_codes
                 and code not in lan_codes and f"{code}:hsb" not in alerted):
-            th_h = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
             pre_h = float(q.get("pre_close") or 0)
-            limit_h = round(pre_h * (1 + th_h / 100), 2)
+            limit_h = ds.limit_price(code, pre_h)
             price_h = float(q.get("price") or 0)
             op_h = float(q.get("open") or 0)
             vr_h = float(q.get("volume_ratio") or 0)
             now_min = int(now_hm[:2]) * 60 + int(now_hm[3:5]) if now_hm else 0
-            if (pre_h and price_h >= limit_h * 0.995 and op_h < limit_h * 0.995
+            if (pre_h and price_h == limit_h and op_h < limit_h * 0.995
                     and vr_h >= 1.2 and now_min <= 11 * 60 + 30):
                 alerted.add(f"{code}:hsb")
                 day_alerts += 1
                 new.append({"code": code, "name": str(q.get("name") or code), "pattern": "换手连板·上午封板",
-                            "price": round(price_h, 2), "pct": round(float(q.get("change_pct") or 0), 2),
+                            "price": round(price_h, 2), "pct": q["change_pct"],
                             "vr": round(vr_h, 2),
                             "detail": ("昨日涨停，今日开盘无板+放量换手封板（非一字）——换手板买入窗口，"
                                        "明日自动进入烂板接力候选；封不住/炸板即放弃")})
@@ -295,7 +297,7 @@ def poll_fast() -> dict[str, Any]:
                 "\n提醒：进行中≠买入确认；确认信号以点火确认+尾盘推送为准，生命线跌破即放弃。")
         rows = [{"strategy": x["pattern"], "stage": "watch", "stage_label": x["pattern"],
                  "code": x["code"], "name": x["name"], "price": x.get("price"),
-                 "change_pct": x.get("pct") or 0, "reasons": [x.get("detail", "")]} for x in new]
+                 "change_pct": x.get("pct"), "quote_time": quotes[x["code"]]["quote_time"], "reasons": [x.get("detail", "")]} for x in new]
         notifications.add(title, body, rows, kind="pattern")
         if cfg.notification:
             notifier.broadcast(cfg.notification, title, body, rows)
@@ -312,19 +314,26 @@ def war_map(top_n: int = 15, session_date: str | None = None) -> dict[str, Any]:
     cfg = load_config()
     dates = replay.trading_dates()
     eff = ds.effective_trading_date()
+    if not session_date and eff.get("market_status") == "pre_open":
+        session_date = eff["session_date"]
     raw = str(session_date or eff["date"]).replace("-", "")
     today = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
     pos = [k for k, d in enumerate(dates) if d < today]
     if not pos:
         return {"success": False, "error": "无前置交易日"}
     prev_day = dates[pos[-1]]
+    expected = eff["date"] if raw > eff["date"] else eff.get("previous_date")
+    if expected and prev_day.replace("-", "") != expected:
+        return {"success": False, "error": "上一交易日日线未更新"}
+    with state._lock:
+        if state.date != raw:
+            state.reset_for(raw)
     try:
         _prepare_day(prev_day, names=ds.stock_code_names(), industry_map=ds.industry_map_full())
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": f"候选池预计算失败: {str(exc)[:80]}"}
     with state._lock:
         rev = sorted(state.rev_candidates)
-        state.date = today.replace("-", "")
     names = ds.stock_code_names()
     imap = ds.industry_map_full()
     lb = int(cfg.strategy_rules.wash_lookback)
@@ -347,7 +356,8 @@ def war_map(top_n: int = 15, session_date: str | None = None) -> dict[str, Any]:
             continue  # 已跌破生命线=形态失败，不进名单
         rows.append({"code": code, "name": nm or code,
                      "industry": (imap.get(code) or "--"),
-                     "prev_close": prev_close, "life_line": wash_close,
+                     "prev_close": prev_close, "change_pct": round(float(df["pct_change"].iloc[k]), 2),
+                     "life_line": wash_close,
                      "wash_date": str(df["date"].iloc[wash_idx])[:10]})
     # 排序：洗盘越近越活跃优先
     rows.sort(key=lambda r: r["wash_date"], reverse=True)
@@ -380,7 +390,7 @@ def poll() -> dict[str, Any]:
     if not state.prepared:
         dates = replay.trading_dates()
         pos = [k for k, d in enumerate(dates) if str(d).replace("-", "")[:8] < str(today).replace("-", "")[:8]]
-        if not pos:
+        if not pos or (eff.get("previous_date") and dates[pos[-1]].replace("-", "") != eff["previous_date"]):
             return {"checked": False, "reason": "无前置交易日"}
         _prepare_day(dates[pos[-1]])
     if not state.industry_map:
@@ -394,7 +404,7 @@ def poll() -> dict[str, Any]:
         codes = set(state.high_base) | set(state.rev_candidates) | set(state.wzt_base)
         if cfg.scan.pattern_board_alert:
             codes.update(state.industry_map)
-    quotes = ds.spot_quote_map(sorted(codes)) if codes else {}
+    quotes = ds.fresh_quote_map(sorted(codes), today) if codes else {}
     if not quotes:
         return {"checked": True, "reason": "行情快照不可用，跳过本轮"}
 
@@ -590,7 +600,7 @@ def poll() -> dict[str, Any]:
         rows = [{"strategy": x.get("pattern", ""), "stage": "watch",
                  "stage_label": x.get("pattern", ""), "code": x.get("code"),
                  "name": x.get("name"), "price": x.get("price"),
-                 "change_pct": x.get("pct") or 0, "reasons": [x.get("detail", "")]}
+                 "change_pct": x.get("pct"), "quote_time": quotes[x["code"]]["quote_time"], "reasons": [x.get("detail", "")]}
                 for x in stock_new]
         notifications.add(title, body, rows, kind="pattern")
         with state._lock:
@@ -619,7 +629,7 @@ def ignition_picks(top_n: int = 4) -> dict[str, Any]:
     if need_prep:
         dates = replay.trading_dates()
         pos = [k for k, d in enumerate(dates) if str(d).replace("-", "")[:8] < str(today).replace("-", "")[:8]]
-        if not pos:
+        if not pos or (eff.get("previous_date") and dates[pos[-1]].replace("-", "") != eff["previous_date"]):
             return {"picks": [], "reason": "无前置交易日"}
         try:
             names = ds.stock_code_names()
@@ -665,11 +675,13 @@ def ignition_picks(top_n: int = 4) -> dict[str, Any]:
     fmap = _fund_map()
     cap_yi = float(cfg.fundamental_filter.pick_max_float_cap)
     per_ind = max(1, int(cfg.fundamental_filter.pick_per_industry))
-    quotes = ds.spot_quote_map(codes)
+    quotes = ds.fresh_quote_map(codes, today)
 
     cands = []
     for code in codes:
         q = quotes.get(code) or {}
+        if not q:
+            continue
         f = fmap.get(code, {})
         rev = f.get("rev_yoy")
         prof = f.get("profit")
@@ -678,7 +690,7 @@ def ignition_picks(top_n: int = 4) -> dict[str, Any]:
         if not cap_ok:
             continue
         cands.append({"code": code, "name": str(q.get("name") or state.names.get(code, code)),
-                      "price": q.get("price"), "pct": q.get("change_pct"),
+                      "price": q.get("price"), "pct": q.get("change_pct"), "quote_time": q["quote_time"],
                       "float_cap": round(fc / 1e8, 1) if fc is not None else None,
                       "rev_yoy": rev, "profit_pos": (prof is not None and prof > 0) or None,
                       "industry": f.get("industry", "")})

@@ -21,6 +21,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -101,22 +102,11 @@ def _pool_codes() -> list[tuple[str, str]]:
 
 
 def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, Any]]:
-    """池内 ETF 实时快照：全市场快照优先，缺失标的按码补（腾讯 qt.gtimg.cn）。
-
-    原来盘中三处都直接用 `ds.etf_spot()`——东方财富单接口，一旦被限流就返回
-    空列表，`intraday_check` 里 `if not q ... continue` 会把整池跳过，
-    **ETF 盘中买卖预警整段静默失效**（2026-11-30 实测：池内 9 只、持仓 4 只，
-    东财限流时 alerts=0 且无任何报错）。
-
-    现在的取数顺序：
-      1) `ds.etf_spot()` 全市场快照——字段最全（含量比/换手），命中即用；
-      2) 池内仍有缺失（或整源被限流）→ `ds.spot_quote_map()` 按码补，
-         走腾讯 qt.gtimg.cn，不限流、含量比（个股卖出链路一直在用）。
-
-    池子通常 10 只以内，第 2 步最多一个请求，盘中 5 分钟轮询成本可忽略。
-    字段名沿用原 `etf_spot` 的约定（pct/vr/turnover），调用方无需改动。
-    """
-    want = sorted({str(c).zfill(6) for c in (codes or [c for c, _ in _pool_codes()])})
+    """整池提醒只用带时间的报价。显式指定代码的查询保留原有多源补全。"""
+    if codes is None:
+        quotes = ds.fresh_quote_map([c for c, _ in _pool_codes()], ds.effective_trading_date()["date"])
+        return {c: {**q, "code": c, "pct": q["change_pct"], "vr": q.get("volume_ratio")} for c, q in quotes.items()}
+    want = sorted({str(c).zfill(6) for c in codes})
     if not want:
         return {}
     want_set = set(want)
@@ -263,7 +253,7 @@ def _eval_item(code: str, name: str, df: pd.DataFrame, today: str,
     except Exception:  # noqa: BLE001
         return None
     i = len(d) - 1
-    if str(d["date"].iloc[i])[:10] < today:
+    if str(d["date"].iloc[i])[:10] != today:
         return None  # 数据未到今日
     cur = d.iloc[i]
     vma5 = float(cur.get("vma5") or 0)
@@ -899,13 +889,16 @@ def fund_scan(scope: str = "pool", top: int = 20) -> dict[str, Any]:
     codes = [c for c, _ in pool]
     names = dict(pool)
     held = _held_codes()
-    micro = ds.etf_micro_map(codes)
+    micro = ds.validated_quotes(ds.etf_micro_map(codes), ds.effective_trading_date()["date"])
     flow_all = ds.etf_flow_map(codes)
     # 新浪口径已覆盖 80% 以上标的时就不再碰东财：本机 push2 不通，
     # 每次尝试要白等 3 次重试（约 1.5 秒），对 60 秒轮询是纯损耗。
     fm_all = {} if len(flow_all) >= max(1, int(len(codes) * 0.8)) else _fund_map()
     items = []
     for code in codes:
+        if code not in micro:
+            continue
+        micro[code]["pct"] = micro[code]["change_pct"]
         p = fund_profile(code, names.get(code, ""),
                          micro=micro.get(code) or {}, fund=fm_all.get(code) or {},
                          flow=flow_all.get(code) or {})
@@ -1061,11 +1054,11 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
     ec = cfg.etf
     if not ec.enabled or not getattr(ec, "auction_enabled", True):
         return {"success": False, "error": "未启用", "items": []}
-    today_raw = str(ds.effective_trading_date()["date"])
+    today_raw = ds.effective_trading_date()["session_date"]
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
     # 时段守卫：只有 9:15–9:35 之间，腾讯的成交量(f6)才等于"竞价成交"；
     # 9:35 之后它是全天累计量，拿它算"竞价量占昨量"会得到 100%+ 的荒谬值。
-    hm = datetime.now().strftime("%H:%M")
+    hm = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M")
     window_ok = "09:15" <= hm <= "09:35"
     if not window_ok:
         try:
@@ -1081,7 +1074,7 @@ def auction_fund(push: bool = True) -> dict[str, Any]:
     pool = _pool_codes()
     if not pool:
         return {"success": True, "items": [], "date": today}
-    micro = ds.etf_micro_map([c for c, _ in pool])
+    micro = ds.validated_quotes(ds.etf_micro_map([c for c, _ in pool]), today, auction=True)
     bars = _load_bars()
     held = _held_codes()
     items: list[dict[str, Any]] = []
@@ -1356,6 +1349,8 @@ def intraday_check() -> dict[str, Any]:
         _persist_state(state)
     # 每轮都检查超时，单条预警也能在安静轮询中发送。
     if alerts:
+        for alert in alerts:
+            alert["quote_time"] = spot[alert["code"]].get("quote_time")
         _alert_buffer.extend(alerts)
         if _buffer_since is None:
             _buffer_since = datetime.now().timestamp()
@@ -1374,8 +1369,12 @@ def _flush_intraday_buffer(cfg, force=False):
         _buffer_batch.extend(_alert_buffer)
     title = (f"【ETF 盘中预警·合并】{datetime.now().strftime('%H:%M')} "
              f"{len(_buffer_batch)} 条（预警≠确认，收盘复核为准）")
-    body = "\n".join(f"- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜阈值{a['line']}｜{a['note']}"
-                     for a in _buffer_batch)
+    lines = []
+    for a in _buffer_batch:
+        stamp = a.get("quote_time")
+        when = f"{stamp[8:10]}:{stamp[10:12]}:{stamp[12:]} " if stamp else ""
+        lines.append(f"- {a['name']}({a['code']})【{a['kind']}】{when}触发价{a['price']}｜阈值{a['line']}｜{a['note']}")
+    body = "\n".join(lines)
     body += "\n执行纪律：以收盘复核为准；当日新买T+1品种不能当日卖出。"
     targets = [("site", None)] + [(f"email:{ch.id}", ch) for ch in cfg.notification if ch.enabled]
     for key, channel in targets:
