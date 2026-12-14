@@ -1,0 +1,26 @@
+  OK  迁移·旧配置补 run_mode=stable 
+  OK  迁移·只留 email 渠道 ['email']
+  OK  迁移·剔除旧 cooldown_seconds 
+  OK  迁移·缺 pullback_vol_ratio 时补默认战法 
+  OK  迁移·新配置不误伤(保留已有 run_mode) 
+  OK  投影·stable 原样不改写战法 
+  OK  投影·stable 返回副本不污染缓存 
+  OK  投影·monster 关大盘/点火闸门 
+  OK  投影·monster 默认不强制开强势续攻 
+  OK  投影·monster_force_strong 打开后恢复强制续攻 
+  OK  投影·monster 厚利档开+关移动止盈 
+  OK  投影·monster 不污染磁盘缓存 
+  OK  字段·strong_max_vol_ratio 代码默认3.0 实际3.0
+  OK  字段·strong_max_vol_ratio 在 model_dump 中 
+  OK  字段·run_mode 在 model_dump 中 
+  OK  后端托管·Path 已导入(main.py 可加载) 
+  OK  卖出·数组对齐后 _evaluate 不抛异常 
+  OK  卖出·缩量跌停真破位通道可触发 ['20日线破位', '急跌破位', 'MA10连续破位']
+  OK  卖出·bull_relax 强市关闭急跌破位确认 []
+  OK  卖出·bull_relax 弱市照常确认 
+  OK  卖出·bull_relax 默认关不受强市影响 
+  OK  调度·start 函数存在且可调用签名 
+  OK  调度·关键点火/竞价/超跌 job 已注册 
+  OK  调度·跨进程防重 claim_once 已在 
+
+===== 通过 24 / 24 =====

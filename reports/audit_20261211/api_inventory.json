@@ -1,0 +1,560 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/health",
+    "function": "health",
+    "line": 108
+  },
+  {
+    "method": "GET",
+    "path": "/api/version",
+    "function": "app_version",
+    "line": 119
+  },
+  {
+    "method": "GET",
+    "path": "/api/market/status",
+    "function": "market_status",
+    "line": 129
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/login",
+    "function": "login",
+    "line": 136
+  },
+  {
+    "method": "GET",
+    "path": "/api/user/info",
+    "function": "user_info",
+    "line": 141
+  },
+  {
+    "method": "GET",
+    "path": "/api/mainwave/overview",
+    "function": "mainwave_overview",
+    "line": 154
+  },
+  {
+    "method": "GET",
+    "path": "/api/mainwave/scan",
+    "function": "mainwave_scan",
+    "line": 181
+  },
+  {
+    "method": "GET",
+    "path": "/api/mainwave/stock/{code}",
+    "function": "mainwave_stock",
+    "line": 198
+  },
+  {
+    "method": "GET",
+    "path": "/api/mainwave/strategies",
+    "function": "mainwave_strategies",
+    "line": 206
+  },
+  {
+    "method": "GET",
+    "path": "/api/stock/kline/{code}",
+    "function": "stock_kline",
+    "line": 228
+  },
+  {
+    "method": "GET",
+    "path": "/api/stock/intraday/{code}",
+    "function": "stock_intraday",
+    "line": 259
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/overview",
+    "function": "overview",
+    "line": 286
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/stock-anomalies",
+    "function": "stock_anomalies",
+    "line": 292
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/fund-anomalies",
+    "function": "fund_anomalies",
+    "line": 298
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/stock-changes",
+    "function": "stock_changes",
+    "line": 304
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/limit-up",
+    "function": "limit_up",
+    "line": 309
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/sector-anomalies",
+    "function": "sector_anomalies",
+    "line": 314
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/sectors",
+    "function": "sectors",
+    "line": 320
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/dragon-tiger",
+    "function": "dragon_tiger",
+    "line": 326
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/watchlist",
+    "function": "get_watchlist",
+    "line": 332
+  },
+  {
+    "method": "GET",
+    "path": "/api/watchlist",
+    "function": "watchlist_detail",
+    "line": 417
+  },
+  {
+    "method": "GET",
+    "path": "/api/watchlist/search",
+    "function": "watchlist_search",
+    "line": 422
+  },
+  {
+    "method": "POST",
+    "path": "/api/watchlist",
+    "function": "watchlist_add",
+    "line": 447
+  },
+  {
+    "method": "GET",
+    "path": "/api/watchlist/codes",
+    "function": "watchlist_codes",
+    "line": 466
+  },
+  {
+    "method": "POST",
+    "path": "/api/watchlist/batch",
+    "function": "watchlist_add_batch",
+    "line": 476
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/watchlist/{code}",
+    "function": "watchlist_remove",
+    "line": 503
+  },
+  {
+    "method": "PUT",
+    "path": "/api/watchlist/order",
+    "function": "watchlist_reorder",
+    "line": 518
+  },
+  {
+    "method": "GET",
+    "path": "/api/holdings",
+    "function": "holdings_detail",
+    "line": 535
+  },
+  {
+    "method": "POST",
+    "path": "/api/holdings",
+    "function": "holdings_add",
+    "line": 560
+  },
+  {
+    "method": "PUT",
+    "path": "/api/holdings/{code}/cost",
+    "function": "holdings_cost",
+    "line": 577
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/holdings/{code}",
+    "function": "holdings_remove",
+    "line": 592
+  },
+  {
+    "method": "GET",
+    "path": "/api/config",
+    "function": "get_config",
+    "line": 604
+  },
+  {
+    "method": "PUT",
+    "path": "/api/config",
+    "function": "put_config",
+    "line": 609
+  },
+  {
+    "method": "POST",
+    "path": "/api/config/reset",
+    "function": "reset_config",
+    "line": 623
+  },
+  {
+    "method": "POST",
+    "path": "/api/notify/test",
+    "function": "notify_test",
+    "line": 639
+  },
+  {
+    "method": "POST",
+    "path": "/api/notify/verify",
+    "function": "notify_verify",
+    "line": 656
+  },
+  {
+    "method": "GET",
+    "path": "/api/notify/log",
+    "function": "notify_log",
+    "line": 671
+  },
+  {
+    "method": "POST",
+    "path": "/api/monitor/scan",
+    "function": "manual_scan",
+    "line": 678
+  },
+  {
+    "method": "POST",
+    "path": "/api/monitor/start",
+    "function": "start",
+    "line": 684
+  },
+  {
+    "method": "POST",
+    "path": "/api/monitor/stop",
+    "function": "stop",
+    "line": 692
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/status",
+    "function": "monitor_status",
+    "line": 700
+  },
+  {
+    "method": "GET",
+    "path": "/api/monitor/history",
+    "function": "history",
+    "line": 705
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/monitor/history",
+    "function": "clear_history",
+    "line": 710
+  },
+  {
+    "method": "GET",
+    "path": "/api/lanban/candidates",
+    "function": "lanban_candidates",
+    "line": 718
+  },
+  {
+    "method": "GET",
+    "path": "/api/positions/plan",
+    "function": "positions_plan",
+    "line": 724
+  },
+  {
+    "method": "GET",
+    "path": "/api/tdx/latest",
+    "function": "tdx_latest",
+    "line": 745
+  },
+  {
+    "method": "GET",
+    "path": "/api/market/scan-status",
+    "function": "market_scan_status",
+    "line": 757
+  },
+  {
+    "method": "POST",
+    "path": "/api/market/scan",
+    "function": "market_scan_now",
+    "line": 763
+  },
+  {
+    "method": "GET",
+    "path": "/api/market/signals",
+    "function": "market_signals",
+    "line": 774
+  },
+  {
+    "method": "POST",
+    "path": "/api/market/push-now",
+    "function": "market_push_now",
+    "line": 791
+  },
+  {
+    "method": "GET",
+    "path": "/api/yesterday/snapshot",
+    "function": "yesterday_snapshot",
+    "line": 799
+  },
+  {
+    "method": "POST",
+    "path": "/api/yesterday/scan",
+    "function": "yesterday_scan",
+    "line": 821
+  },
+  {
+    "method": "POST",
+    "path": "/api/yesterday/push-now",
+    "function": "yesterday_push_now",
+    "line": 826
+  },
+  {
+    "method": "GET",
+    "path": "/api/sell/status",
+    "function": "sell_status",
+    "line": 833
+  },
+  {
+    "method": "GET",
+    "path": "/api/sell/signals",
+    "function": "sell_signals",
+    "line": 838
+  },
+  {
+    "method": "POST",
+    "path": "/api/sell/scan",
+    "function": "sell_scan",
+    "line": 843
+  },
+  {
+    "method": "POST",
+    "path": "/api/sell/push-now",
+    "function": "sell_push_now",
+    "line": 848
+  },
+  {
+    "method": "GET",
+    "path": "/api/signaloutcomes/summary",
+    "function": "signaloutcomes_summary",
+    "line": 856
+  },
+  {
+    "method": "GET",
+    "path": "/api/signaloutcomes/signals",
+    "function": "signaloutcomes_signals",
+    "line": 862
+  },
+  {
+    "method": "POST",
+    "path": "/api/signaloutcomes/run",
+    "function": "signaloutcomes_run",
+    "line": 869
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/status",
+    "function": "etf_status",
+    "line": 878
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/signals",
+    "function": "etf_signals",
+    "line": 884
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/search",
+    "function": "etf_search",
+    "line": 890
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/hotlist",
+    "function": "etf_hotlist",
+    "line": 896
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/fund",
+    "function": "etf_fund",
+    "line": 902
+  },
+  {
+    "method": "GET",
+    "path": "/api/stock/flow",
+    "function": "stock_flow",
+    "line": 913
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/auction",
+    "function": "etf_auction",
+    "line": 936
+  },
+  {
+    "method": "GET",
+    "path": "/api/etf/preconfirm",
+    "function": "etf_preconfirm",
+    "line": 942
+  },
+  {
+    "method": "POST",
+    "path": "/api/etf/pool",
+    "function": "etf_pool_add",
+    "line": 953
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/etf/pool/{code}",
+    "function": "etf_pool_remove",
+    "line": 963
+  },
+  {
+    "method": "POST",
+    "path": "/api/etf/holdings/{code}",
+    "function": "etf_holdings_toggle",
+    "line": 968
+  },
+  {
+    "method": "PUT",
+    "path": "/api/etf/holdings/{code}/cost",
+    "function": "etf_holdings_cost",
+    "line": 992
+  },
+  {
+    "method": "POST",
+    "path": "/api/etf/scan",
+    "function": "etf_scan",
+    "line": 1013
+  },
+  {
+    "method": "POST",
+    "path": "/api/etf/refresh",
+    "function": "etf_refresh",
+    "line": 1019
+  },
+  {
+    "method": "GET",
+    "path": "/api/stats/buydays",
+    "function": "stats_buydays",
+    "line": 1029
+  },
+  {
+    "method": "GET",
+    "path": "/api/sentiment/panel",
+    "function": "sentiment_panel",
+    "line": 1082
+  },
+  {
+    "method": "GET",
+    "path": "/api/tailpick",
+    "function": "tailpick_latest",
+    "line": 1088
+  },
+  {
+    "method": "GET",
+    "path": "/api/duanban",
+    "function": "duanban_latest",
+    "line": 1099
+  },
+  {
+    "method": "GET",
+    "path": "/api/auction/latest",
+    "function": "auction_latest",
+    "line": 1113
+  },
+  {
+    "method": "GET",
+    "path": "/api/notifications",
+    "function": "notification_list",
+    "line": 1121
+  },
+  {
+    "method": "GET",
+    "path": "/api/notifications/unread",
+    "function": "notification_unread",
+    "line": 1130
+  },
+  {
+    "method": "POST",
+    "path": "/api/notifications/read",
+    "function": "notification_mark_read",
+    "line": 1135
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/notifications",
+    "function": "notification_clear",
+    "line": 1140
+  },
+  {
+    "method": "GET",
+    "path": "/api/market/replay/dates",
+    "function": "market_replay_dates",
+    "line": 1145
+  },
+  {
+    "method": "GET",
+    "path": "/api/market/replay",
+    "function": "market_replay",
+    "line": 1151
+  },
+  {
+    "method": "POST",
+    "path": "/api/market/replay/refresh",
+    "function": "market_replay_refresh",
+    "line": 1157
+  },
+  {
+    "method": "GET",
+    "path": "/api/pattern/status",
+    "function": "pattern_status",
+    "line": 1163
+  },
+  {
+    "method": "POST",
+    "path": "/api/pattern/scan",
+    "function": "pattern_scan",
+    "line": 1169
+  },
+  {
+    "method": "GET",
+    "path": "/api/wzq/watch",
+    "function": "wzq_watch",
+    "line": 1175
+  },
+  {
+    "method": "POST",
+    "path": "/api/wzq/scan",
+    "function": "wzq_scan",
+    "line": 1181
+  },
+  {
+    "method": "POST",
+    "path": "/api/system/check",
+    "function": "system_check",
+    "line": 1187
+  },
+  {
+    "method": "GET",
+    "path": "/api/ignition/status",
+    "function": "ignition_status",
+    "line": 1193
+  },
+  {
+    "method": "POST",
+    "path": "/api/ignition/check",
+    "function": "ignition_check",
+    "line": 1199
+  }
+]

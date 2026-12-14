@@ -1,0 +1,31 @@
+
+[A] 搜索
+  OK    空关键字返回前 limit 条
+  OK    代码前缀命中
+  OK    中文名命中
+
+[B] 入池
+  OK    新代码入池 success
+  OK    入池落盘
+  OK    重复入池 success=False（幂等）
+  OK    重复入池不产生重复行
+  OK    省略名称自动从 universe 补
+
+[C] 持仓与成本
+  OK    toggle 带成本 → 持仓+成本写入
+  OK    toggle 落盘成本
+  OK    PUT cost 更新成本
+  OK    PUT 后持仓标记未动
+  OK    PUT 成本保留 4 位小数
+  OK    PUT cost=0 清除成本
+  OK    未持仓 PUT → 400
+  OK    取消持仓成本一并清除
+  OK    个股未持有 PUT → 400
+  OK    个股成本 PUT 更新
+
+[D] 接口签名
+  OK    PUT /api/etf/holdings/{code}/cost 路由存在
+  OK    pool_add 响应区分「已在池内」
+
+==============================================
+通过 20 项，失败 0 项

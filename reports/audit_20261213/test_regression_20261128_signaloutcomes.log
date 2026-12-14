@@ -1,0 +1,55 @@
+[1] record_batch 记录与去重
+  OK  trigger×2 + down×1 共记录3条 added=3
+  OK  list 读回3条 
+  OK  watch 行未记录 
+  OK  去重键含方向 
+  OK  同日重复触发去重 added=0 
+  OK  重复推送只更新 pushed_at pushed_at=['2026-11-08T14:00:00', '2026-12-13T08:40:01']
+  OK  落盘文件为 dict keyed by id 
+[2] resolve_pending T+N 回填
+  OK  首次回填 resolved_new=3 {'resolved_new': 3, 'pending': 0, 'no_data': 0, 'pruned_files': 0}
+  OK  r_t1=+2.0 r_t1=2.0
+  OK  r_t5=+10.0 
+  OK  r_t10=+20.0 
+  OK  up 信号 win 全 True 
+  OK  mfe_t10=+25.0 mfe_t10=25.0
+  OK  mae_t10=-2.0 mae_t10=-2.0
+  OK  状态 resolved 
+  OK  down 信号 r<0 判赢 r_t10=-15.0
+  OK  第二次回填幂等 resolved_new=0 {'resolved_new': 0, 'pending': 0, 'no_data': 0, 'pruned_files': 0}
+  OK  t10 未走完 → pending pending
+  OK  t5 已回填、t10 缺失 
+  OK  重试超限 → no_data 
+[3] summary 聚合
+  OK  total=4 total=4
+  OK  resolved=3 resolved=3
+  OK  pending=0 / no_data=1 pending=0 no_data=1
+  OK  t10 样本=3 
+  OK  t10 胜率=100% win_rate=100.0
+  OK  分方向 up.t10 n=2 / down.t10 n=1 
+  OK  分策略含四个战法 {'双线死叉', '洗盘反包', '涨停回调', '强势续攻'}
+  OK  涨停回调 resolved=1 
+[4] prune 清理
+  OK  超期文件被清理 
+  OK  近期文件保留 
+[5] mainwave._indicators 收缩列
+  OK  新增8列齐全 
+  OK  布林上>中>下 
+  OK  squeeze 为 bool 
+  OK  vcp_ratio 有限值 
+  OK  vcp 无前视（截断一致） 
+  OK  squeeze 无前视（截断一致） 
+[6] 配置默认值
+  OK  signal_track_enabled 默认 True 
+  OK  signal_eval_time 默认 15:30 
+  OK  signal_keep_days 默认 120 
+  OK  vcp_note_enabled 默认 True 
+  OK  vcp_contraction_max 默认 0.65 
+  OK  absorb_note_enabled 默认 True 
+  OK  旧配置迁移自动补齐新字段 
+[7] analyze_stock readings
+  OK  analyze_stock 可运行 
+  OK  信号附 readings keys=['vcp_ratio', 'bb_squeeze', 'bb_squeeze_prior']
+  OK  readings 含 vcp_ratio 
+
+===== 通过 46 / 46 =====

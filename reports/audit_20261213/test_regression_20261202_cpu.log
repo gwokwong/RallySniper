@@ -1,0 +1,24 @@
+[1] etf_minute_vwap：腾讯优先，东财根本不被调用
+  OK  腾讯源成功返回 VWAP tencent
+  OK  东财零调用（腾讯优先生效） em_calls=0
+  OK  VWAP 数值合理 1.2273
+[2] 腾讯也失败 → 东财兜底一次后进入负缓存
+[datasource] etf_minute_vwap 腾讯失败 159398: 腾讯也挂（模拟）
+[datasource] 调用 fund_etf_hist_min_em 失败: 东财限流（模拟）
+  OK  双源失败返回 None None
+  OK  东财被兜底调用一次 em_calls=1
+  OK  负缓存已激活 {'until': 211295.521762666, 'fail_n': 1}
+[datasource] etf_minute_vwap 腾讯失败 159397: 腾讯也挂（模拟）
+  OK  负缓存期内第二只不再撞东财 em_calls=1
+  OK  负缓存期首档 10 分钟 
+[3] spot_map：东财空结果 → 负缓存，第二轮直接腾讯补
+  OK  第一轮取到全部标的（腾讯补） 2
+  OK  第二轮不再调用东财（负缓存生效） n1=1 n2=1
+  OK  负缓存时长 300 秒 210995.521927708
+[4] 负缓存期中不撞东财；清零后恢复
+  OK  负缓存期中东财零调用 calls=0
+  OK  腾讯按码补拿到行情 {'code': '588000', 'name': '测试ETF', 'price': 1.0, 'pre_close': None, 'pct': 0.5, 'vr': 1.0, 'turnover': 1.0, 'volume': None, 'open': None, 'source': None}
+  OK  清零后东财源恢复使用 eastmoney
+  OK  成功不进入负缓存 
+
+共 15 项：PASS=15 FAIL=0

@@ -239,6 +239,8 @@ def replay(date: str) -> dict[str, Any]:
     cfg = effective_config()
     date = str(date)[:10]
     dates = trading_dates()
+    if not dates:
+        return {"success": False, "error": "K线缓存为空，请先刷新历史数据"}
     if date not in dates:
         return {"success": False, "error": f"{date} 不是缓存覆盖的交易日（可用范围 {dates[0]} ~ {dates[-1]}）"}
 
@@ -302,7 +304,8 @@ def replay(date: str) -> dict[str, Any]:
     ignited = bool(premium is not None and premium >= th)
     blocked = ""
     if cfg.market_regime.ignition_enabled and not ignited:
-        blocked = f"闸门未点火（{prev_day} 池在目标日中位溢价 {premium:+.2f}% < {th:g}%）"
+        blocked = (f"闸门未点火（{prev_day} 池在目标日中位溢价 {premium:+.2f}% < {th:g}%）"
+                   if premium is not None else "昨日涨停池样本不足，无法判断点火")
     # 炸板闸门（2026-11-25 因子研究）：昨日市场炸板率>阈值=资金分歧极大（情绪冰点），
     # 即使溢价达标也不点火。7-11月回测：总收益 +5.99→+8.36万，胜率 51.8%→57.5%。
     if cfg.market_regime.ignition_enabled and ignited and cfg.market_regime.ignition_bomb_gate_enabled:
@@ -403,7 +406,7 @@ def replay(date: str) -> dict[str, Any]:
                     continue
         signals.sort(key=lambda x: -x["strength"])
 
-        # 4) 卖出配对（串行：monkey-patch 全局非线程安全）——真实 _evaluate 首确认
+        # 4) 历史窗口按参数传入，不替换实盘风控的共享取数函数。
         sell_rules = cfg.sell.model_dump()
         for s in signals:
             code, buy_i = s["code"], s["buy_row"]
@@ -412,20 +415,19 @@ def replay(date: str) -> dict[str, Any]:
             sell_date = sell_price = None
             for j in range(buy_i + 1, n):
                 window = df.iloc[:j].copy()
-                sw._completed_history = lambda c, w=window: w
                 row = df.iloc[j]
                 quote = {"price": float(row["close"]), "open": float(row["open"]),
                          "change_pct": float(row["pct_change"]), "low": float(row["low"]),
                          "volume": float(row["volume"])}
                 try:
-                    found = sw._evaluate(code, s["name"], quote, sell_rules, "confirm", cost=s["price"])
+                    found = sw._evaluate(code, s["name"], quote, sell_rules, "confirm",
+                                         cost=s["price"], history=window)
                 except Exception:  # noqa: BLE001
                     found = []
                 if found:
                     # 用个股自身日期（行 j 属于个股序列，停牌缺口下 dates[j] 会错位）
                     sell_date, sell_price = str(df["date"].iloc[j])[:10], round(float(row["close"]), 2)
                     break
-            sw._completed_history = _orig_completed
             last_own = str(df["date"].iloc[-1])[:10]
             s["sell_date"] = sell_date or last_own
             s["sell_price"] = sell_price if sell_price is not None else round(float(df["close"].iloc[-1]), 2)
@@ -436,7 +438,6 @@ def replay(date: str) -> dict[str, Any]:
             s["hold_nat"] = (datetime.fromisoformat(s["sell_date"] or last_own)
                              - datetime.fromisoformat(date)).days
             s["hold_trd"] = max(0, ei - bi)
-        sw._completed_history = _orig_completed
 
     sold_n = sum(1 for s in signals if s.get("sold"))
     rets = [s["r_sell"] for s in signals if s.get("r_sell") is not None]
@@ -465,9 +466,6 @@ def replay(date: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     return result
-
-
-_orig_completed = sw._completed_history
 
 
 _sentiment_cache: dict[str, dict[str, float]] | None = None

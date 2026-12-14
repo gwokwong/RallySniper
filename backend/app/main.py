@@ -1107,6 +1107,19 @@ def duanban_latest(push: bool = False) -> dict[str, Any]:
     return ok(duanbanwatch.latest() or {"date": None, "items": []})
 
 
+@app.get("/api/wzq/intraday")
+def intraday_wzq_status() -> dict[str, Any]:
+    from . import intraday_wzq
+    return ok(intraday_wzq.status())
+
+
+@app.post("/api/wzq/intraday/scan")
+def intraday_wzq_scan() -> dict[str, Any]:
+    from . import intraday_wzq
+    result = intraday_wzq.poll()
+    return ok({**intraday_wzq.status(), "scan_result": result})
+
+
 # ----------------------------- 竞价承接 -----------------------------
 
 @app.get("/api/auction/latest")

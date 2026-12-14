@@ -1,0 +1,70 @@
+
+[1] 版本号
+  ✓ VERSION 文件存在
+  ✓ 版本号为 x.y.z 三段
+  ✓ info.version 与文件一致
+  ✓ info.label 含版本号
+  ✓ started_at 可解析
+  ✓ /api/version 返回成功
+  ✓ /api/version 带 version 字段
+  ✓ /api/health 也带版本
+
+[2] 腾讯行情源覆盖场内基金
+  ✓ _tx_symbol(588000) = sh588000
+  ✓ _tx_symbol(510300) = sh510300
+  ✓ _tx_symbol(512480) = sh512480
+  ✓ _tx_symbol(515880) = sh515880
+  ✓ _tx_symbol(159326) = sz159326
+  ✓ _tx_symbol(159915) = sz159915
+  ✓ _tx_symbol(160632) = sz160632
+  ✓ _tx_symbol(600519) = sh600519
+  ✓ _tx_symbol(000001) = sz000001
+  ✓ _tx_symbol(300750) = sz300750
+  ✓ _tx_symbol(830799) = bj830799
+  ✓ 请求含 sh588000
+  ✓ 请求含 sz159326
+  ✓ 请求含 sh600519
+
+[3] ETF 快照按码取数（腾讯优先）
+[datasource] 调用 fund_etf_spot_em 失败: HTTPSConnectionPool(host='push2delay.eastmoney.com', port=443): Max retries exceeded with url: /api/qt/clist/get?pn=1&pz=100&po=1&np=1&ut=bd1d9ddb04089700cf9c27f6f7426281&fltt=2&invt=2&wbp2u=%7C0%7C0%7C0%7Cweb&fid=f12&fs=b%3AMK0021%2Cb%3AMK0022%2Cb%3AMK0023%2Cb%3AMK0024%2Cb%3AMK0827&fields=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6%2Cf7%2Cf8%2Cf9%2Cf10%2Cf12%2Cf13%2Cf14%2Cf15%2Cf16%2Cf17%2Cf18%2Cf20%2Cf21%2Cf23%2Cf24%2Cf25%2Cf22%2Cf11%2Cf30%2Cf31%2Cf32%2Cf33%2Cf34%2Cf35%2Cf38%2Cf62%2Cf63%2Cf64%2Cf65%2Cf66%2Cf69%2Cf72%2Cf75%2Cf78%2Cf81%2Cf84%2Cf87%2Cf115%2Cf124%2Cf128%2Cf136%2Cf152%2Cf184%2Cf297%2Cf402%2Cf441 (Caused by NameResolutionError("HTTPSConnection(host='push2delay.eastmoney.com', port=443): Failed to resolve 'push2delay.eastmoney.com' ([Errno 8] nodename nor servname provided, or not known)"))
+  ✓ 有价标的保留
+  ✓ 无价标的剔除
+  ✓ pct 字段映射
+  ✓ vr 字段映射
+  ✓ pre_close 字段映射
+
+[4] 整池无行情告警
+[etfwatch] 整池无行情告警已发送（2 只）
+  ✓ 整池空 → 发告警
+  ✓ 同一天不重复告警
+  ✓ 有行情时不告警
+
+[5] ETF 盘中预警产出买卖信号
+  ✓ 两条预警等待合并，不立即发送
+  ✓ 未持仓触及上轨 → 买入预警
+  ✓ 持仓跌破中轨 → 卖出预警
+  ✓ 预警已推送（站内+邮件）
+
+[6] 收盘三分钟补扫
+  ✓ 下次触发在 14:56
+  ✓ 14:56 之后是 14:58
+  ✓ 14:58 之后跳到次日
+  ✓ 非交易时段不补扫
+  ✓ 交易时段跑卖出+形态+ETF
+
+[7] 个股卖出命中 → 邮件发出
+[datasource] 调用 stock_info_sh_name_code 失败: HTTPSConnectionPool(host='query.sse.com.cn', port=443): Max retries exceeded with url: /sseQuery/commonQuery.do?STOCK_TYPE=1&REG_PROVINCE=&CSRC_CODE=&STOCK_CODE=&sqlId=COMMON_SSE_CP_GPJCTPZ_GPLB_GP_L&COMPANY_STATUS=2%2C4%2C5%2C7%2C8&type=inParams&isPagination=true&pageHelp.cacheSize=1&pageHelp.beginPage=1&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.endPage=1 (Caused by NameResolutionError("HTTPSConnection(host='query.sse.com.cn', port=443): Failed to resolve 'query.sse.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_info_sh_name_code 失败: HTTPSConnectionPool(host='query.sse.com.cn', port=443): Max retries exceeded with url: /sseQuery/commonQuery.do?STOCK_TYPE=8&REG_PROVINCE=&CSRC_CODE=&STOCK_CODE=&sqlId=COMMON_SSE_CP_GPJCTPZ_GPLB_GP_L&COMPANY_STATUS=2%2C4%2C5%2C7%2C8&type=inParams&isPagination=true&pageHelp.cacheSize=1&pageHelp.beginPage=1&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.endPage=1 (Caused by NameResolutionError("HTTPSConnection(host='query.sse.com.cn', port=443): Failed to resolve 'query.sse.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_info_sz_name_code 失败: HTTPSConnectionPool(host='www.szse.cn', port=443): Max retries exceeded with url: /api/report/ShowReport?SHOWTYPE=xlsx&CATALOGID=1110&TABKEY=tab1&random=0.6935816432433362 (Caused by NameResolutionError("HTTPSConnection(host='www.szse.cn', port=443): Failed to resolve 'www.szse.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_info_a_code_name 失败: HTTPSConnectionPool(host='query.sse.com.cn', port=443): Max retries exceeded with url: /sseQuery/commonQuery.do?STOCK_TYPE=1&REG_PROVINCE=&CSRC_CODE=&STOCK_CODE=&sqlId=COMMON_SSE_CP_GPJCTPZ_GPLB_GP_L&COMPANY_STATUS=2%2C4%2C5%2C7%2C8&type=inParams&isPagination=true&pageHelp.cacheSize=1&pageHelp.beginPage=1&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.endPage=1 (Caused by NameResolutionError("HTTPSConnection(host='query.sse.com.cn', port=443): Failed to resolve 'query.sse.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_zh_a_spot_em 失败: HTTPSConnectionPool(host='82.push2.eastmoney.com', port=443): Max retries exceeded with url: /api/qt/clist/get?pn=1&pz=100&po=1&np=1&ut=bd1d9ddb04089700cf9c27f6f7426281&fltt=2&invt=2&fid=f12&fs=m%3A0+t%3A6%2Cm%3A0+t%3A80%2Cm%3A1+t%3A2%2Cm%3A1+t%3A23%2Cm%3A0+t%3A81+s%3A2048&fields=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6%2Cf7%2Cf8%2Cf9%2Cf10%2Cf12%2Cf13%2Cf14%2Cf15%2Cf16%2Cf17%2Cf18%2Cf20%2Cf21%2Cf23%2Cf24%2Cf25%2Cf22%2Cf11%2Cf62%2Cf128%2Cf136%2Cf115%2Cf152 (Caused by NameResolutionError("HTTPSConnection(host='82.push2.eastmoney.com', port=443): Failed to resolve '82.push2.eastmoney.com' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_zh_a_spot_sina 失败: HTTPConnectionPool(host='vip.stock.finance.sina.com.cn', port=80): Max retries exceeded with url: /quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount?node=hs_a (Caused by NameResolutionError("HTTPConnection(host='vip.stock.finance.sina.com.cn', port=80): Failed to resolve 'vip.stock.finance.sina.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+  ✓ 卖出信号命中
+  ✓ 邮件已发出
+  ✓ 标题为盘中预警
+  ✓ 返回 pushed_channels>0
+  ✓ 同一天重复扫描不重复发
+  ✓ 重复扫描无新信号
+
+====================================================
+通过 45 项，失败 0 项

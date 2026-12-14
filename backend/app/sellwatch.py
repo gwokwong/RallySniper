@@ -58,16 +58,18 @@ def _completed_history(code: str) -> pd.DataFrame | None:
         return None
     eff = ds.effective_trading_date()
     dates = [str(x)[:10].replace("-", "") for x in hist["date"]]
-    # 只有盘中当天尚未收盘才剔除最后一根；休市时最近交易日已是完整收盘数据
-    if not eff["is_closed"] and dates and dates[-1] == eff["date"] and len(hist) > 1:
+    # _evaluate始终追加目标交易日快照，因此完整收盘K线也须排除，避免重复计算。
+    target = str(eff["date"]).replace("-", "")[:8]
+    if dates and dates[-1] == target:
         return hist.iloc[:-1].copy()
     return hist
 
 
 def _evaluate(code: str, name: str, quote: dict[str, Any],
               rules: dict[str, Any], mode: str,
-              cost: float | None = None, bull: bool = False) -> list[dict[str, Any]]:
-    hist = _completed_history(code)
+              cost: float | None = None, bull: bool = False,
+              history: pd.DataFrame | None = None) -> list[dict[str, Any]]:
+    hist = history if history is not None else _completed_history(code)
     if hist is None or len(hist) < 25:
         return []
     closes = [float(x) for x in hist["close"].astype(float)]

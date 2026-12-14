@@ -40,9 +40,12 @@ data/tailpick_<date>.json 供接口与前端展示。
 from __future__ import annotations
 
 import json
+import math
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -628,11 +631,17 @@ def latest(date: str | None = None) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 WATCH_FILE = STATE_DIR / "tailpick_watch.json"
-_LOWBUY_ALERTED: set[str] = set()   # {code:kind}，进程内去重（每标的每日至多一次）
+_WATCH_LOCK = threading.RLock()
+
+
+def _watch_day(value) -> str:
+    return str(value).replace("-", "")[:8]
 
 
 def build_buy_watch(stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """从候选股生成低吸观察：区间=[昨收, 昨收×1.03]，止损=信号日最低。
+
+    此处昨收指提醒生效日的昨收，即候选生成日的收盘价。
 
     区间口径：昨日候选收盘确认后，次日平开~高开 3% 以内的回踩都算低吸区
     （高开 >3% 说明情绪过热，不追、等更深回踩或放弃）；止损取信号日最低价
@@ -648,18 +657,21 @@ def build_buy_watch(stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not (len(code) == 6 and code.isdigit()):
             continue
         try:
-            df = ds.stock_history(code, days=30).reset_index()
+            df = ds.stock_history(code, days=30)
         except Exception as exc:  # noqa: BLE001
             print(f"[tailpick] 低吸观察 K线失败 {code}: {str(exc)[:60]}")
             continue
-        if df is None or len(df) < 6 or "low" not in df.columns:
+        if df is None or len(df) < 6 or not {"date", "close", "low"} <= set(df.columns):
             continue
-        closes = df["close"].astype(float)
-        prev_close = float(closes.iloc[-2])    # 信号日的前一交易日收盘
-        sig_low = float(df["low"].astype(float).iloc[-1])   # 信号日最低
-        zone_lo, zone_hi = round(prev_close, 2), round(prev_close * 1.03, 2)
+        day_rows = df.loc[df["date"].astype(str).map(_watch_day) == _watch_day(sig_day)]
+        if day_rows.empty:
+            continue
+        signal_close = float(day_rows["close"].iloc[-1])
+        sig_low = float(day_rows["low"].iloc[-1])
+        zone_lo, zone_hi = round(signal_close, 2), round(signal_close * 1.03, 2)
         stop = round(sig_low, 2)
-        if not (0 < zone_lo < zone_hi and stop > 0):
+        if not (all(math.isfinite(v) for v in (zone_lo, zone_hi, stop))
+                and 0 < stop <= zone_lo < zone_hi):
             continue
         items.append({"code": code, "name": s.get("name") or code,
                       "zone_lo": zone_lo, "zone_hi": zone_hi, "stop": stop,
@@ -684,65 +696,119 @@ def _save_watch(state: dict[str, Any]) -> None:
 def persist_buy_watch(stocks: list[dict[str, Any]]) -> int:
     """落盘低吸观察（原子写），返回条数。生成日不触发，次日首个交易会话激活。"""
     items = build_buy_watch(stocks)
-    state = {"created": ds.effective_trading_date()["date"], "items": items,
+    state = {"created": _watch_day(ds.effective_trading_date()["date"]), "items": items,
              "pushed_at": datetime.now().isoformat(timespec="seconds")}
-    _save_watch(state)
+    with _WATCH_LOCK:
+        old = _load_watch() or {}
+        if _watch_day(old.get("created")) == state["created"]:
+            prior = {it["code"]: it for it in old.get("items", [])}
+            for item in items:
+                for key in ("events", "invalid"):
+                    if key in prior.get(item["code"], {}):
+                        item[key] = prior[item["code"]][key]
+        _save_watch(state)
     return len(items)
 
 
 def watch_check() -> dict[str, Any]:
+    with _WATCH_LOCK:
+        return _watch_check()
+
+
+def _watch_check() -> dict[str, Any]:
     """盘中低吸提醒（调度每分钟调用）：候选回落进买入区间/跌破止损即提醒。
 
     激活条件：生成日次日（首个交易会话）生效一次；交易时段内每标的
     「进区间」与「破位」各至多提醒一次，重复调用不刷屏。
     """
+    cfg = load_config()
+    if not cfg.scan.tailpick_watch_enabled:
+        return {"success": True, "alerts": [], "reason": "低吸提醒未启用"}
     eff = ds.effective_trading_date()
     state = _load_watch()
     if not state or not state.get("items"):
         return {"success": True, "alerts": [], "reason": "无低吸观察"}
-    now = datetime.now()
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
     today = now.strftime("%Y%m%d")
-    if eff["market_status"] != "trading" or eff["date"] != today:
+    if eff["market_status"] != "trading" or _watch_day(eff["date"]) != today:
         return {"success": True, "alerts": [], "reason": "非交易时段"}
-    if state.get("created") == today:
+    if _watch_day(state.get("created")) == today:
         return {"success": True, "alerts": [], "reason": "生成日不触发（候选面向次日）"}
+    previous = _watch_day(ds.previous_trading_date())
+    if _watch_day(state.get("created")) != previous:
+        return {"success": True, "alerts": [], "reason": "低吸名单过期，仅下一交易日有效"}
     if state.get("active_date") != today:
-        state["active_date"] = today          # 生成后首个交易会话激活
+        state["active_date"] = today
         _save_watch(state)
-    cfg = load_config()
     codes = [it["code"] for it in state["items"]]
     quotes = ds.spot_quote_map(codes) or {}
     alerts: list[dict[str, Any]] = []
     for it in state["items"]:
         q = quotes.get(it["code"]) or {}
+        received = datetime.now(ZoneInfo("Asia/Shanghai"))
+        try:
+            quote_at = datetime.strptime(str(q.get("quote_time", "")), "%Y%m%d%H%M%S").replace(tzinfo=received.tzinfo)
+            age = (received - quote_at).total_seconds()
+        except ValueError:
+            continue
         live = _f(q.get("price"))
-        if not live:
+        if not live or not math.isfinite(live) or live <= 0 or not 0 <= age <= 90 or quote_at.date() != received.date():
+            continue
+        if received.strftime("%Y%m%d") != today or not ("09:30" <= received.strftime("%H:%M") < "11:30"
+                                                        or "13:00" <= received.strftime("%H:%M") < "15:00"):
+            continue
+        if not (0 < it["stop"] <= it["zone_lo"] < it["zone_hi"]):
             continue
         name = it["name"]
-        if live <= it["stop"] and f"{it['code']}:stop" not in _LOWBUY_ALERTED:
-            _LOWBUY_ALERTED.add(f"{it['code']}:stop")
-            alerts.append({"code": it["code"], "name": name, "kind": "低吸·破位放弃",
+        events = it.setdefault("events", {})
+        low = _f(q.get("low"))
+        if live <= it["stop"] or (low and low > 0 and low <= it["stop"]):
+            it["invalid"] = True
+        kind = "stop" if it.get("invalid") else "in"
+        if kind == "in" and not it["zone_lo"] <= live <= it["zone_hi"]:
+            continue
+        if kind not in events:
+            if kind == "stop":
+                alert = {"code": it["code"], "name": name, "kind": "低吸·破位放弃",
                            "price": live, "zone": f"{it['zone_lo']}~{it['zone_hi']}",
                            "stop": it["stop"],
-                           "note": f"已跌破止损 {it['stop']}（信号日最低），候选证伪——不接，等新信号"})
-        elif it["zone_lo"] <= live <= it["zone_hi"] and f"{it['code']}:in" not in _LOWBUY_ALERTED:
-            _LOWBUY_ALERTED.add(f"{it['code']}:in")
-            pos = "区间内" if live > it["zone_lo"] else "已回落到昨收下方（弱势，谨慎）"
-            alerts.append({"code": it["code"], "name": name, "kind": "低吸机会",
+                           "note": f"日内已触及止损 {it['stop']}，候选失效；回升不重新激活，等待新信号"}
+            else:
+                alert = {"code": it["code"], "name": name, "kind": "低吸机会",
                            "price": live, "zone": f"{it['zone_lo']}~{it['zone_hi']}",
                            "stop": it["stop"],
-                           "note": f"回落进低吸区[{pos}]：区间 {it['zone_lo']}~{it['zone_hi']}"
-                                   f"（昨收~+3%），止损 {it['stop']}；限价单分批、试错仓 1/4"})
-    if alerts and cfg.notification:
-        title = f"【低吸提醒】{now.strftime('%H:%M')} {len(alerts)} 条（区间≠确认，破位即弃）"
-        body = ""
-        for a in alerts:
-            body += (f"\n- {a['name']}({a['code']})【{a['kind']}】现价 {a['price']}"
-                     f"｜低吸区 {a['zone']}｜止损 {a['stop']}｜{a['note']}")
-        body += "\n\n低吸区间来自昨日候选（昨收~+3%）；高开超区间不追；收盘破止损即放弃。"
-        try:
-            notifications.add(title, body, [], kind="market")
-            notifier.broadcast(cfg.notification, title, body, [])
-        except Exception as exc:  # noqa: BLE001
-            print(f"[tailpick] 低吸提醒推送失败: {exc}")
+                           "note": f"现价进入信号日收盘~+3%区间；止损{it['stop']}；区间≠确认，新买A股当日不可卖"}
+            events[kind] = {"alert": alert, "delivered": []}
+        event = events[kind]
+        # 邮件失败重试时使用本次有效报价，避免把旧机会价当作现价。
+        event["alert"]["price"] = live
+        a = event["alert"]
+        title = f"【低吸提醒】{received.strftime('%H:%M')} {name}·{a['kind']}"
+        body = f"{name}({it['code']})【{a['kind']}】现价{live}｜低吸区{a['zone']}｜止损{a['stop']}｜{a['note']}"
+        _save_watch(state)
+        targets = [("site", None)] + [(f"email:{ch.id}", ch) for ch in cfg.notification if ch.enabled]
+        sent = False
+        for key, channel in targets:
+            if key in event["delivered"]:
+                continue
+            delivery_time = datetime.now(received.tzinfo)
+            if (delivery_time - quote_at).total_seconds() > 90:
+                break
+            if not ("09:30" <= delivery_time.strftime("%H:%M") < "11:30"
+                    or "13:00" <= delivery_time.strftime("%H:%M") < "15:00"):
+                break
+            try:
+                if channel is None:
+                    notifications.add(title, body, [], kind="market")
+                else:
+                    result = notifier.broadcast([channel], title, body, [])
+                    if not result or not all(r.get("success") for r in result):
+                        continue
+                event["delivered"].append(key)
+                _save_watch(state)
+                sent = True
+            except Exception as exc:  # noqa: BLE001
+                print(f"[tailpick] 低吸提醒推送失败: {exc}")
+        if sent:
+            alerts.append(dict(a))
     return {"success": True, "alerts": alerts, "checked": len(state["items"])}

@@ -1,0 +1,27 @@
+[A] refresh 登记名单
+  OK    登记成功
+  OK    传给涨停池的是前一交易日
+  OK    断板入选：600001/600006
+  OK    连板数来自昨日池
+  OK    收盘位置分桶
+  OK    封板未断板剔除
+  OK    无 .tmp 残留
+  OK    名单日期=今日
+
+[B] auction_check 竞价分层
+  OK    秒板档（gap≥5）
+  OK    主档（gap 2~5）
+  OK    观察档（gap 0~2）
+  OK    低开不提醒
+  OK    推送含通知与邮件
+  OK    同日去重
+  OK    生成日不触发
+  OK    名单过期不触发
+
+[C] 配置与调度
+  OK    duanban_watch_enabled 默认 True
+  OK    start 注册 duanban_refresh/duanban_auction
+  OK    refresh 幂等
+  OK    refresh 后任务集合一致
+
+共 20 项：PASS=20 FAIL=0

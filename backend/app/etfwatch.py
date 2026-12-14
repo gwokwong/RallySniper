@@ -142,12 +142,12 @@ def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, A
                     out[code] = {"code": code, "name": x.get("name"), "price": x.get("price"),
                                  "pre_close": x.get("pre_close"), "pct": x.get("pct"),
                                  "vr": x.get("vr"), "turnover": x.get("turnover"),
-                                 "volume": x.get("volume"), "source": "eastmoney"}
+                                 "volume": x.get("volume"), "open": x.get("open"), "source": "eastmoney"}
         else:
             _EM_SPOT_FAIL_UNTIL = time.monotonic() + 300
 
     # 2) 缺失标的按码补（腾讯优先）
-    missing = [c for c in want if c not in out]
+    missing = [c for c in want if c not in out or not out[c].get("open")]
     if missing:
         try:
             fill = ds.spot_quote_map(missing) or {}
@@ -156,6 +156,9 @@ def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, A
             fill = {}
         for code, q in fill.items():
             if not isinstance(q, dict) or not q.get("price"):
+                continue
+            if code in out:
+                out[code]["open"] = q.get("open")
                 continue
             out[code] = {
                 "code": code,
@@ -166,6 +169,7 @@ def spot_map(codes: list[str] | set[str] | None = None) -> dict[str, dict[str, A
                 "vr": q.get("volume_ratio"),
                 "turnover": q.get("turnover"),
                 "volume": q.get("volume"),
+                "open": q.get("open"),
                 "source": q.get("source"),
             }
     return out
@@ -1142,6 +1146,8 @@ _EM_SPOT_FAIL_UNTIL = 0.0                # 东财全市场快照负缓存（mono
 _intraday_peak: dict[str, float] = {}
 _alert_buffer: list[dict[str, Any]] = []  # 碎片预警缓冲（合并推送降噪）
 _buffer_since: float | None = None
+_buffer_delivery: set[str] = set()
+_buffer_batch: list[dict[str, Any]] = []
 _vwap_side: dict[str, str] = {}          # code -> above/at/below（分时均线攻防状态）
 _spot_fail_streak = 0                    # 行情源连续失败轮数（降级自愈告警用）
 _degrade_alerted_date: str | None = None
@@ -1183,7 +1189,7 @@ def intraday_check() -> dict[str, Any]:
     - 买入预警：未持仓标的盘中触及突破位（现价 ≥ 上轨×99.5%）——当日买入 T+1 次日起可卖。
     每标的每方向每日至多一次（防刷屏）； Bands 锚定昨日收盘，与 freeze_intraday 同口径。
     """
-    global _intraday_date, _intraday_peak, _vwap_side
+    global _intraday_date, _intraday_peak, _vwap_side, _buffer_since
     cfg = load_config()
     ec = cfg.etf
     today_raw = str(ds.effective_trading_date()["date"])
@@ -1192,6 +1198,10 @@ def intraday_check() -> dict[str, Any]:
         _intraday_alerted.clear()
         _intraday_peak.clear()
         _intraday_date = today
+        _alert_buffer.clear()
+        _buffer_since = None
+        _buffer_delivery.clear()
+        _buffer_batch.clear()
     spot = spot_map()  # 按码取数（腾讯优先），东财限流不再整段静默
     _warn_if_no_quote(_pool_codes(), spot, today)
     # 行情源降级自愈告警：连续失败≥2轮 → 当日首次推送降级警报；恢复后推送恢复通知。
@@ -1226,8 +1236,8 @@ def intraday_check() -> dict[str, Any]:
     try:
         from . import replay as rp
         _tds = rp.trading_dates()
-        _pos = _tds.index(today) if today in _tds else -1
-        prev_td = _tds[_pos - 1] if _pos >= 1 else None
+        earlier = [d for d in _tds if str(d).replace("-", "")[:8] < today.replace("-", "")]
+        prev_td = earlier[-1] if earlier else None
     except Exception:  # noqa: BLE001
         prev_td = None
     alerts: list[dict[str, Any]] = []
@@ -1313,7 +1323,10 @@ def intraday_check() -> dict[str, Any]:
         lp = rec_lp.get("launch_pending") or {}
         if prev_td and lp.get("date") == prev_td and not lp.get("consumed"):
             ref = float(lp.get("ref_price") or 0)
-            gap = (live / ref - 1) * 100 if ref > 0 else 0.0
+            opening = _f(q.get("open"))
+            previous_close = _f(q.get("pre_close")) or ref
+            gap = ((opening / previous_close - 1) * 100
+                   if opening and previous_close > 0 else 0.0)
             if gap >= 1.0 and f"{code}:launch_go" not in _intraday_alerted:
                 _intraday_alerted.add(f"{code}:launch_go")
                 lp["consumed"] = True
@@ -1341,31 +1354,48 @@ def intraday_check() -> dict[str, Any]:
                            "note": f"盘中触及突破位{up:.3f}；若收盘确认（≥上轨）次日执行买入"})
     if dirty:
         _persist_state(state)
-    # ===== 推送降噪合并：碎片预警进缓冲，满 3 条或距首条 15 分钟才合并推送一条 =====
-    global _alert_buffer, _buffer_since
+    # 每轮都检查超时，单条预警也能在安静轮询中发送。
     if alerts:
         _alert_buffer.extend(alerts)
-        now_s = datetime.now().timestamp()
         if _buffer_since is None:
-            _buffer_since = now_s
-        due = len(_alert_buffer) >= 3 or (now_s - _buffer_since) >= 15 * 60
-        if due and push_notify_enabled(cfg):
-            batch = _alert_buffer[:]
-            _alert_buffer.clear()
-            _buffer_since = None
-            title = (f"【ETF 盘中预警·合并】{datetime.now().strftime('%H:%M')} "
-                     f"{len(batch)} 条（预警≠确认，收盘复核为准）")
-            body = ""
-            for a in batch:
-                body += (f"\n- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜阈值{a['line']}｜{a['note']}")
-            body += "\n\n执行纪律不变：以 15:20 收盘复核为准，T+1 次日执行。"
-            try:
-                notifications.add(title, body, [], kind="etf")
-                if cfg.notification:
-                    notifier.broadcast(cfg.notification, title, body, [])
-            except Exception as exc:  # noqa: BLE001
-                print(f"[etfwatch] 盘中预警推送失败: {exc}")
+            _buffer_since = datetime.now().timestamp()
+    _flush_intraday_buffer(cfg)
     return {"success": True, "date": today, "alerts": alerts, "checked": len(_pool_codes())}
+
+
+def _flush_intraday_buffer(cfg, force=False):
+    global _buffer_since
+    if not _alert_buffer or not push_notify_enabled(cfg):
+        return
+    now_s = datetime.now().timestamp()
+    if not force and len(_alert_buffer) < 3 and (_buffer_since is None or now_s - _buffer_since < 900):
+        return
+    if not _buffer_batch:
+        _buffer_batch.extend(_alert_buffer)
+    title = (f"【ETF 盘中预警·合并】{datetime.now().strftime('%H:%M')} "
+             f"{len(_buffer_batch)} 条（预警≠确认，收盘复核为准）")
+    body = "\n".join(f"- {a['name']}({a['code']})【{a['kind']}】现价{a['price']}｜阈值{a['line']}｜{a['note']}"
+                     for a in _buffer_batch)
+    body += "\n执行纪律：以收盘复核为准；当日新买T+1品种不能当日卖出。"
+    targets = [("site", None)] + [(f"email:{ch.id}", ch) for ch in cfg.notification if ch.enabled]
+    for key, channel in targets:
+        if key in _buffer_delivery:
+            continue
+        try:
+            if channel is None:
+                notifications.add(title, body, [], kind="etf")
+            else:
+                results = notifier.broadcast([channel], title, body, [])
+                if not results or not all(r.get("success") for r in results):
+                    continue
+            _buffer_delivery.add(key)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[etfwatch] 盘中预警推送失败: {exc}")
+    if all(key in _buffer_delivery for key, _ in targets):
+        del _alert_buffer[:len(_buffer_batch)]
+        _buffer_batch.clear()
+        _buffer_since = now_s if _alert_buffer else None
+        _buffer_delivery.clear()
 
 
 def push_notify_enabled(cfg: Any) -> bool:

@@ -146,10 +146,10 @@ class ScanConfig(BaseModel):
     trading_interval: int = Field(default=300, ge=30, description="盘中扫描间隔(秒)")
     lunch_interval: int = Field(default=600, ge=30, description="午休扫描间隔(秒)")
     closed_interval: int = Field(default=1800, ge=60, description="收盘后扫描间隔(秒)")
-    only_trading_days: bool = Field(default=True, description="仅交易日扫描")
+    only_trading_days: bool = Field(default=True, description="兼容旧配置，自动盯盘仅限交易日")
     only_trading_hours: bool = Field(default=True,
                                      description="仅盘中推送标的池信号（9:30-11:30/13:00-15:00）。"
-                                                 "关闭后凌晨/周末也会拿最近交易日数据扫描推送——"
+                                                 "关闭后交易日凌晨也会拿最近交易日数据扫描推送——"
                                                  "2026-11-23 凌晨误推【主升浪提醒】的根因，默认开")
     cooldown_seconds: int = Field(default=86400, ge=0,
                                   description="同一股票同一战法告警冷却时间(秒)，默认24小时避免重复提醒")
@@ -185,6 +185,8 @@ class ScanConfig(BaseModel):
                                       description="反包候选快车道轮询秒数(0=关)：只盯反包候选池几十只票，"
                                                   "爆发(涨幅≥5%或触板且守生命线)45秒级提醒。HTTP行情源的物理极限即此，"
                                                   "秒级tick需websocket数据源")
+    intraday_wzq_enabled: bool = Field(default=True,
+                                      description="盘中弱转强：仅昨日连板断板/炸板，今日先弱后收复、放量突破并持续确认；买入候选提醒，规则待验证，不自动下单")
     war_map_time: str = Field(default="09:25", description="盘前作战地图发送时点(HH:MM)：候选名单+生命线+昨日情绪背景")
     lunch_review_time: str = Field(default="11:35", description="午盘复盘发送时点(HH:MM)：上午板块红绿榜+点火读数+候选异动+持仓快照+午后展望")
     sentiment_panel_time: str = Field(default="15:18", description="市场情绪面板计算发送时点(HH:MM)：收盘后统计赚钱效应/连板高度/炸板率并归档")
@@ -202,9 +204,9 @@ class ScanConfig(BaseModel):
                                                      "在指定时点播报超跌状态+点火读数+接力候选表现——超跌+点火=反转黄金坑（回测8月/9-14）")
     oversold_times: list[str] = Field(default_factory=lambda: ["10:30", "11:20", "14:00", "14:40"],
                                       description="超跌反转提醒时点列表(HH:MM)")
-    lanban_auction_time: str = Field(default="09:24", description="烂板接力·竞价提醒发送时点(HH:MM)：集合竞价撮合期间发送候选竞价高开分层，供竞价买入")
-    early_review_time: str = Field(default="09:31", description="早盘快评发送时点(HH:MM)：集合竞价结束后立即发送——"
-                                                               "昨日涨停股开盘溢价中位数（竞价版点火读数）+ 反包候选/鬼手表高开排行 + 可用资金的激进版组合")
+    auction_buy_enabled: bool = Field(default=True, description="竞价买入提醒：9:18预计算，撮合前提前候选与限价参考，撮合后开盘前复核；站内+邮件，不自动下单")
+    lanban_auction_time: str = Field(default="09:23", description="竞价提前提醒(HH:MM)：9:20~9:24内，反包/鬼手/烂板/断板候选统一分层")
+    early_review_time: str = Field(default="09:26", description="开盘前复核(HH:MM)：9:25~9:29内，按撮合开盘价复核可考虑/观察/放弃")
     pattern_break_high_days: int = Field(default=20, ge=5, le=120,
                                          description="新高突破的N日窗口")
     pattern_break_vr: float = Field(default=1.5, ge=1.0, le=10,
@@ -639,6 +641,14 @@ def _migrate(raw: dict[str, Any]) -> dict[str, Any]:
     if "pullback_vol_ratio" not in rules_raw:
         raw["strategies"] = StrategySwitches().model_dump()
         raw["bear_strategies"] = BearStrategySwitches().model_dump()
+    scan = dict(raw.get("scan") or {})
+    if "auction_buy_enabled" not in scan:
+        scan["auction_buy_enabled"] = True
+        if scan.get("lanban_auction_time") == "09:24":
+            scan["lanban_auction_time"] = "09:23"
+        if scan.get("early_review_time") == "09:31":
+            scan["early_review_time"] = "09:26"
+    raw["scan"] = scan
     return raw
 
 

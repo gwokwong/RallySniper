@@ -18,6 +18,7 @@ from datetime import datetime, date, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -269,7 +270,8 @@ def _tencent_spot_df(codes: list[str]) -> pd.DataFrame | None:
                          "涨跌幅": f[32], "昨收": f[4], "今开": f[5],
                          "最高": f[33], "最低": f[34], "成交量": f[6],
                          "成交额": str(float(f[37]) * 10000) if f[37] else "0",
-                         "换手率": f[38], "量比": f[49], "行情时间": f[30]})
+                         "换手率": f[38], "量比": f[49], "行情时间": f[30],
+                         "买一价": f[9]})
         if not got and len(batch) > 5:
             # 整批返回空 = 该批 URL 仍被拒 or 上游抖动，必须留痕，不能静默
             print(f"[datasource] _tencent_spot_df 第{bi}/{len(batches)}批"
@@ -346,6 +348,7 @@ def spot_quote_map(codes: list[str] | set[str] | None = None,
                 "turnover": val_t(row, "换手率"),
                 "source": "tencent",
                 "quote_time": str(row.get("行情时间", "")),
+                "bid_price": val_t(row, "买一价"),
             }
         if out_t:
             missing = wanted_set - set(out_t)
@@ -993,6 +996,44 @@ def _date_label(d: str) -> str:
         return d
 
 
+@lru_cache(maxsize=1)
+def _local_trade_dates() -> tuple[str, str, frozenset[str]]:
+    from akshare.datasets import get_data_file
+    dates = frozenset(json.loads(get_data_file("calendar.json").read_text(encoding="utf-8")))
+    return min(dates), max(dates), dates
+
+
+def is_trading_day() -> bool:
+    """自动任务按上海自然日判断。盘前行情仍属于昨天，不能以行情日期代替开市日历。"""
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    if now.weekday() >= 5:
+        return False
+    today = now.strftime("%Y%m%d")
+    try:
+        first, last, dates = _local_trade_dates()
+        if first <= today <= last:
+            return today in dates
+    except (ImportError, OSError, ValueError, TypeError):
+        pass
+
+    # 跨年后本地日历可能尚未更新。只接受覆盖当天的日历，查询失败由 TTLCache 退避重试。
+    def fetch() -> bool | None:
+        try:
+            found = find_function("calendar_trade_date_hist_sina", "tool_trade_date_hist_sina")
+            df = _safe_call(found[0]) if found else None
+            if df is not None and "trade_date" in df:
+                days = {str(d)[:10].replace("-", "") for d in df["trade_date"]}
+                days = {d for d in days if len(d) == 8 and d.isdigit()}
+                if days and min(days) <= today <= max(days):
+                    return today in days
+        except RuntimeError as exc:
+            print(f"[datasource] 交易日历不可用: {exc}")
+        print(f"[datasource] 无法确认 {today} 是否开市，暂停自动推送，稍后重试")
+        return None
+
+    return cache.get_or_fetch(f"trading_day_{today}", 86400, fetch) is True
+
+
 def effective_trading_date(now: datetime | None = None) -> dict[str, Any]:
     """行情数据实际对应的交易日——全模块统一日期口径（带 5 分钟缓存）。
 
@@ -1487,6 +1528,7 @@ def etf_spot(ttl: int = 30) -> list[dict[str, Any]]:
                         "name": str(r["名称"]),
                         "price": float(r["最新价"]) if r["最新价"] == r["最新价"] else None,
                         "pre_close": float(r["昨收"]) if r["昨收"] == r["昨收"] else None,
+                        "open": float(r["今开"]) if pd.notna(r.get("今开")) else None,
                         "pct": float(r["涨跌幅"]) if r["涨跌幅"] == r["涨跌幅"] else None,
                         "volume": float(r["成交量"]) if r["成交量"] == r["成交量"] else None,
                         "turnover": float(r["换手率"]) if r["换手率"] == r["换手率"] else None,

@@ -36,17 +36,35 @@ _MAX_RETRY = 5                 # 代码不在K线缓存中的最大重试次数
 _lock = threading.RLock()
 
 
+def _day(value: str) -> str:
+    return datetime.strptime(str(value).replace("-", "")[:8], "%Y%m%d").strftime("%Y-%m-%d")
+
+
+def _normalize(payload: dict[str, Any]) -> dict[str, Any]:
+    day = _day(payload["tdate"])
+    signals = {}
+    for original in payload["signals"].values():
+        sig = dict(original)
+        sig["tdate"] = _day(sig.get("tdate") or day)
+        sig["id"] = f"{sig['tdate']}:{sig['code']}:{sig['strategy']}:{sig.get('direction', 'up')}"
+        signals[sig["id"]] = sig
+    return {**payload, "tdate": day, "signals": signals}
+
+
 def _default_tdate() -> str:
     """默认数据交易日：取最近交易日，取不到退化为今天。"""
     try:
         from . import datasource as ds
-        return str(ds.effective_trading_date()["date"])
+        return _day(ds.effective_trading_date()["date"])
     except Exception:  # noqa: BLE001
         return datetime.now().strftime("%Y-%m-%d")
 
 
 def _file(tdate: str) -> Path:
-    return DATA / f"{tdate}.json"
+    day = _day(tdate)
+    canonical = DATA / f"{day}.json"
+    legacy = DATA / f"{day.replace('-', '')}.json"
+    return legacy if legacy.exists() and not canonical.exists() else canonical
 
 
 def _load_day(tdate: str) -> dict[str, Any]:
@@ -56,7 +74,7 @@ def _load_day(tdate: str) -> dict[str, Any]:
     try:
         raw = json.loads(f.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("signals"), dict):
-            return raw
+            return _normalize(raw)
     except Exception:  # noqa: BLE001
         pass
     return {"tdate": tdate, "signals": {}}
@@ -82,7 +100,7 @@ def record_batch(rows: list[dict[str, Any]] | None, source: str,
             return 0
     except Exception:  # noqa: BLE001
         pass
-    day = tdate or _default_tdate()
+    day = _day(tdate or _default_tdate())
     now = datetime.now().isoformat(timespec="seconds")
     added = 0
     with _lock:
@@ -150,7 +168,7 @@ def _resolve_one(sig: dict[str, Any], bars: dict[str, pd.DataFrame]) -> str:
         return out["status"]
     dates = [str(x)[:10] for x in df["date"]]
     try:
-        idx = dates.index(sig["tdate"])
+        idx = dates.index(_day(sig["tdate"]))
     except ValueError:
         # 信号日该股无K线（停牌/新股），后续仍可能补上
         out["attempts"] = int(out.get("attempts") or 0) + 1
@@ -198,17 +216,21 @@ def resolve_pending(bars: dict[str, pd.DataFrame] | None = None,
     with _lock:
         for f in sorted(DATA.glob("*.json")):
             try:
-                payload = json.loads(f.read_text(encoding="utf-8"))
+                raw = json.loads(f.read_text(encoding="utf-8"))
+                payload = _normalize(raw)
                 sigs = payload.get("signals")
                 if not isinstance(sigs, dict):
                     continue
-                changed = False
+                changed = payload != raw
                 for sig in sigs.values():
                     out = sig.get("outcome") or {}
-                    if out.get("status") in ("resolved", "no_data"):
-                        if out.get("status") == "no_data":
-                            counts["no_data"] += 1
+                    if out.get("status") == "resolved":
                         continue
+                    if out.get("status") == "no_data":
+                        df = bars.get(sig["code"])
+                        if df is None or df.empty or sig["tdate"] not in df["date"].astype(str).str[:10].tolist():
+                            counts["no_data"] += 1
+                            continue
                     st = _resolve_one(sig, bars)
                     changed = True
                     if st == "resolved":
@@ -233,8 +255,11 @@ def prune(keep_days: int = 120) -> int:
     removed = 0
     with _lock:
         for f in DATA.glob("*.json"):
-            stem = f.stem
-            if len(stem) == 10 and stem < cutoff:
+            try:
+                stem = _day(f.stem)
+            except ValueError:
+                continue
+            if stem < cutoff:
                 try:
                     f.unlink(missing_ok=True)
                     removed += 1
@@ -244,7 +269,7 @@ def prune(keep_days: int = 120) -> int:
 
 
 def _agg(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
-    """对已 resolved 的记录按 r_{key} 聚合：n/胜率/均值/中位/累计(万，按1万/笔)。
+    """按已完成的单个期限聚合，不要求T+10也完成。
 
     胜率用回填时存的 win_t{k} 标志（方向感知：down 信号 r<0 算赢），
     避免 up/down 混合统计时把正确的卖出预警算成亏损。
@@ -252,7 +277,7 @@ def _agg(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
     rs, wins = [], 0
     for s in rows:
         out = s.get("outcome") or {}
-        if out.get("status") != "resolved" or f"r_{key}" not in out:
+        if out.get("status") == "no_data" or f"r_{key}" not in out:
             continue
         rs.append(out[f"r_{key}"])
         wins += 1 if out.get(f"win_{key}") else 0
@@ -309,7 +334,7 @@ def list_signals(status: str = "all", limit: int = 100,
     with _lock:
         for f in sorted(DATA.glob("*.json"), reverse=True):
             try:
-                payload = json.loads(f.read_text(encoding="utf-8"))
+                payload = _normalize(json.loads(f.read_text(encoding="utf-8")))
                 sigs = payload.get("signals") or {}
             except Exception:  # noqa: BLE001
                 continue
@@ -322,5 +347,11 @@ def list_signals(status: str = "all", limit: int = 100,
                 if source and sig.get("source") != source:
                     continue
                 rows.append(sig)
+    unique = {}
+    for row in rows:
+        old = unique.get(row["id"])
+        if old is None or len(row.get("outcome") or {}) > len(old.get("outcome") or {}):
+            unique[row["id"]] = row
+    rows = list(unique.values())
     rows.sort(key=lambda s: (s.get("tdate", ""), s.get("recorded_at", "")), reverse=True)
     return rows[: max(0, limit)]

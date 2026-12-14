@@ -1,0 +1,12 @@
+  OK    cost=0 不抛异常且 success
+  OK    cost=0 文案降级为未登记成本
+  OK    cost=0 无除零产生的百分比
+  OK    cost=0 pnl_pct 为 None
+  OK    cost>0 正常给出百分比
+  OK    cost>0 pnl_pct 正确
+  OK    /api/positions/plan 只注册一次
+  OK    接口层逐只 try/except
+  OK    接口层失败降级 error 卡
+
+==============================================
+通过 9 项，失败 0 项

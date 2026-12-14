@@ -74,7 +74,7 @@ try:
     # 临时配置：两只池内 ETF，588000 设盯盘线 1.20，512480 不设
     real_cfg_path = C.CONFIG_FILE
     tmp_cfg = TMP / "config.json"
-    base = json.loads(real_cfg_path.read_text(encoding="utf-8")) if Path(real_cfg_path).exists() else {}
+    base = {"notification": []}  # 模拟预警不使用真实邮件渠道
     base.setdefault("etf", {})
     base["etf"]["pool"] = [
         {"code": "588000", "name": "科创50ETF", "alert_below": 1.2,

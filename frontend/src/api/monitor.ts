@@ -4,6 +4,39 @@
  */
 import request from '@/utils/http'
 
+export interface IntradayWzqItem {
+  code: string
+  name: string
+  background: string
+  stage: string
+  stage_label: string
+  actionable: boolean
+  price?: number
+  vwap?: number
+  key_price?: number
+  defense?: number
+  trigger_price?: number
+  max_buy?: number
+  stop?: number
+  quote_time?: string
+  note: string
+  delivery_error?: string
+}
+
+export interface IntradayWzqStatus {
+  rules?: { quote_max_age: number }
+  date: string
+  prev_date?: string
+  enabled: boolean
+  prepared: boolean
+  last_scan?: string
+  gate?: string
+  error?: string
+  interval_seconds: number
+  items: IntradayWzqItem[]
+  scan_result?: { success: boolean; reason?: string }
+}
+
 export interface WaveSignal {
   code: string
   name: string
@@ -521,6 +554,8 @@ export const monitorApi = {
   marketSignals: () =>
     request.get<{ snapshot: any; signals: MarketSignal[]; last?: { saved_at?: string; source?: string } | null }>({ url: '/api/market/signals' }),
   marketScanStatus: () => request.get<any>({ url: '/api/market/scan-status' }),
+  intradayWzq: () => request.get<IntradayWzqStatus>({ url: '/api/wzq/intraday' }),
+  intradayWzqScan: () => request.post<IntradayWzqStatus>({ url: '/api/wzq/intraday/scan' }),
   marketReplay: (date: string) =>
     request.get<any>({ url: `/api/market/replay?date=${date}`, timeout: 120000 }),
   marketReplayDates: () =>

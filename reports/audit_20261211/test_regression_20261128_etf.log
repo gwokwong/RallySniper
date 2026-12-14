@@ -1,0 +1,84 @@
+[1] refresh 缓存
+  OK  池内全部刷新成功 {'ok': ['588000', '588200', '512480', '515880', '159326', '518880', '159558', '588180', '516190', '560800', '588170', '159311', '516860'], 'fail': [], 'total': 13, 'time': '2026-12-11T03:19:00'}
+  OK  缓存文件落盘 
+[2] squeeze 判定
+  OK  squeeze 返回 bool 
+  OK  窄幅序列判定 squeeze=True 
+[3] scan 端到端
+[datasource] 调用 stock_info_sh_name_code 失败: HTTPSConnectionPool(host='query.sse.com.cn', port=443): Max retries exceeded with url: /sseQuery/commonQuery.do?STOCK_TYPE=1&REG_PROVINCE=&CSRC_CODE=&STOCK_CODE=&sqlId=COMMON_SSE_CP_GPJCTPZ_GPLB_GP_L&COMPANY_STATUS=2%2C4%2C5%2C7%2C8&type=inParams&isPagination=true&pageHelp.cacheSize=1&pageHelp.beginPage=1&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.endPage=1 (Caused by NameResolutionError("HTTPSConnection(host='query.sse.com.cn', port=443): Failed to resolve 'query.sse.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_info_sh_name_code 失败: HTTPSConnectionPool(host='query.sse.com.cn', port=443): Max retries exceeded with url: /sseQuery/commonQuery.do?STOCK_TYPE=8&REG_PROVINCE=&CSRC_CODE=&STOCK_CODE=&sqlId=COMMON_SSE_CP_GPJCTPZ_GPLB_GP_L&COMPANY_STATUS=2%2C4%2C5%2C7%2C8&type=inParams&isPagination=true&pageHelp.cacheSize=1&pageHelp.beginPage=1&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.endPage=1 (Caused by NameResolutionError("HTTPSConnection(host='query.sse.com.cn', port=443): Failed to resolve 'query.sse.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_info_sz_name_code 失败: HTTPSConnectionPool(host='www.szse.cn', port=443): Max retries exceeded with url: /api/report/ShowReport?SHOWTYPE=xlsx&CATALOGID=1110&TABKEY=tab1&random=0.6935816432433362 (Caused by NameResolutionError("HTTPSConnection(host='www.szse.cn', port=443): Failed to resolve 'www.szse.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_info_a_code_name 失败: HTTPSConnectionPool(host='query.sse.com.cn', port=443): Max retries exceeded with url: /sseQuery/commonQuery.do?STOCK_TYPE=1&REG_PROVINCE=&CSRC_CODE=&STOCK_CODE=&sqlId=COMMON_SSE_CP_GPJCTPZ_GPLB_GP_L&COMPANY_STATUS=2%2C4%2C5%2C7%2C8&type=inParams&isPagination=true&pageHelp.cacheSize=1&pageHelp.beginPage=1&pageHelp.pageSize=10000&pageHelp.pageNo=1&pageHelp.endPage=1 (Caused by NameResolutionError("HTTPSConnection(host='query.sse.com.cn', port=443): Failed to resolve 'query.sse.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_zh_a_spot_em 失败: HTTPSConnectionPool(host='82.push2.eastmoney.com', port=443): Max retries exceeded with url: /api/qt/clist/get?pn=1&pz=100&po=1&np=1&ut=bd1d9ddb04089700cf9c27f6f7426281&fltt=2&invt=2&fid=f12&fs=m%3A0+t%3A6%2Cm%3A0+t%3A80%2Cm%3A1+t%3A2%2Cm%3A1+t%3A23%2Cm%3A0+t%3A81+s%3A2048&fields=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6%2Cf7%2Cf8%2Cf9%2Cf10%2Cf12%2Cf13%2Cf14%2Cf15%2Cf16%2Cf17%2Cf18%2Cf20%2Cf21%2Cf23%2Cf24%2Cf25%2Cf22%2Cf11%2Cf62%2Cf128%2Cf136%2Cf115%2Cf152 (Caused by NameResolutionError("HTTPSConnection(host='82.push2.eastmoney.com', port=443): Failed to resolve '82.push2.eastmoney.com' ([Errno 8] nodename nor servname provided, or not known)"))
+[datasource] 调用 stock_zh_a_spot_sina 失败: HTTPConnectionPool(host='vip.stock.finance.sina.com.cn', port=80): Max retries exceeded with url: /quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount?node=hs_a (Caused by NameResolutionError("HTTPConnection(host='vip.stock.finance.sina.com.cn', port=80): Failed to resolve 'vip.stock.finance.sina.com.cn' ([Errno 8] nodename nor servname provided, or not known)"))
+  OK  scan success 
+  OK  tier_factor ∈ {1.0, 0.25} 0.25
+  OK  纸面状态文件生成 
+[4] 纸面持仓状态翻转
+  OK  趋势抬升场景产生信号或无异常 
+  OK  跌回中轨产生卖出信号 sells=2
+  OK  卖出后纸面状态翻空 
+  OK  深跌场景触发情绪冰点提醒 freeze=13
+  OK  冰点提醒非买入信号 
+  OK  平稳场景不误报冰点 freeze=0
+[5] 池子增删
+  OK  pool_add 成功 
+  OK  池子含新标的 
+  OK  pool_remove 成功 
+  OK  池子恢复 
+  OK  重复添加被拒 
+[6] 搜索过滤
+  OK  按名称搜索 
+  OK  按代码搜索 
+[6b] intraday_check 盘中预警
+[datasource] etf_minute_vwap 腾讯失败 588000: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] 调用 fund_etf_hist_min_em 失败: HTTPSConnectionPool(host='push2his.eastmoney.com', port=443): Max retries exceeded with url: /api/qt/stock/kline/get?fields1=f1%2Cf2%2Cf3%2Cf4%2Cf5%2Cf6&fields2=f51%2Cf52%2Cf53%2Cf54%2Cf55%2Cf56%2Cf57%2Cf58%2Cf59%2Cf60%2Cf61&ut=7eea3edcaed734bea9cbfc24409ed989&klt=5&fqt=0&secid=1.588000&beg=0&end=20500000 (Caused by NameResolutionError("HTTPSConnection(host='push2his.eastmoney.com', port=443): Failed to resolve 'push2his.eastmoney.com' ([Errno 8] nodename nor servname provided, or not known)"))
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  持仓跌破中轨 → 卖出预警 alerts=3
+  OK  同日同标的去重（第二次不重复） sells2=0
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  触及突破位 → 买入预警 alerts=13
+[6c] L1 启动日 → 次日追入窗口/假突破
+  OK  L1 启动日 watch 信号 signals=26
+  OK  launch_pending 落状态 
+[datasource] etf_minute_vwap 腾讯失败 588200: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 512480: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 515880: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 159326: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 518880: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 159558: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 588180: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 516190: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 560800: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 588170: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 159311: <urlopen error [Errno 8] nodename nor servname provided, or 
+[datasource] etf_minute_vwap 腾讯失败 516860: <urlopen error [Errno 8] nodename nor servname provided, or 
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  次日高开≥1% → 追入窗口提醒 alerts=13
+  OK  追入窗口当日去重 
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  次日低开≤-1% → 假突破提醒 alerts=14
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  过期 pending 不触发 
+[6d] VWAP 分时均线攻防
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  首次观察不告警 
+  OK  跌破分时均线 → 失守告警 alerts=1
+  OK  收复分时均线 → 收复告警 alerts=1
+[notifier] 没有启用的邮件渠道，本次推送未发送（仅写站内通知）
+  OK  冲高后回落≥2% → 兑现提醒 alerts=1
+  OK  兑现提醒当日去重 
+[7] 配置默认值
+  OK  squeeze_enabled 默认 True（回测唯一稳健） 
+  OK  trend/rotation/ignition 默认关 
+  OK  refresh 15:12 / scan 15:20 
+  OK  safe_asset 默认 cash 
+  OK  freeze_note_enabled 默认 True 
+  OK  intraday_enabled 默认 True / 间隔1分钟(实时化) 
+  OK  freeze 阈值默认 -1.5/-4 
+  OK  vwap_enabled 默认 True / 缓冲0.2% 
+  OK  trail/spike/rapid 默认开 
+  OK  旧配置迁移自动补齐 etf 字段 
+
+
+===== 通过 44 / 44 =====

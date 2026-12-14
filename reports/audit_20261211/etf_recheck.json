@@ -1,0 +1,584 @@
+{
+  "etfs": {
+    "159326": {
+      "original_function": {
+        "n": 516,
+        "cagr": 15.1,
+        "mdd": -14.2,
+        "calmar": 1.06,
+        "sharpe": 0.91,
+        "monthly_win": 24.0,
+        "trades": 14,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 516,
+        "cagr": 15.1,
+        "mdd": -14.2,
+        "calmar": 1.06,
+        "sharpe": 0.91,
+        "monthly_win": 24.0,
+        "trades": 14,
+        "turnover_y": 0,
+        "buy_condition_days": 16
+      },
+      "research_next_open": {
+        "n": 516,
+        "cagr": 15.1,
+        "mdd": -14.7,
+        "calmar": 1.03,
+        "sharpe": 0.91,
+        "monthly_win": 28.0,
+        "trades": 14,
+        "turnover_y": 0,
+        "buy_condition_days": 16
+      },
+      "live_same_close": {
+        "n": 516,
+        "cagr": 12.6,
+        "mdd": -18.1,
+        "calmar": 0.7,
+        "sharpe": 0.8,
+        "monthly_win": 20.0,
+        "trades": 14,
+        "turnover_y": 0,
+        "buy_condition_days": 13
+      },
+      "different_buy_condition_days": 3,
+      "live_next_open": {
+        "n": 516,
+        "cagr": 13.0,
+        "mdd": -18.1,
+        "calmar": 0.71,
+        "sharpe": 0.82,
+        "monthly_win": 24.0,
+        "trades": 14,
+        "turnover_y": 0,
+        "buy_condition_days": 13
+      }
+    },
+    "512000": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 5.7,
+        "mdd": -24.3,
+        "calmar": 0.24,
+        "sharpe": 0.41,
+        "monthly_win": 17.9,
+        "trades": 42,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 5.7,
+        "mdd": -24.3,
+        "calmar": 0.24,
+        "sharpe": 0.41,
+        "monthly_win": 17.9,
+        "trades": 42,
+        "turnover_y": 0,
+        "buy_condition_days": 26
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": 5.5,
+        "mdd": -23.5,
+        "calmar": 0.23,
+        "sharpe": 0.4,
+        "monthly_win": 16.7,
+        "trades": 42,
+        "turnover_y": 0,
+        "buy_condition_days": 26
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 4.6,
+        "mdd": -28.8,
+        "calmar": 0.16,
+        "sharpe": 0.35,
+        "monthly_win": 17.9,
+        "trades": 42,
+        "turnover_y": 0,
+        "buy_condition_days": 23
+      },
+      "different_buy_condition_days": 3,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": 4.7,
+        "mdd": -27.4,
+        "calmar": 0.17,
+        "sharpe": 0.35,
+        "monthly_win": 16.7,
+        "trades": 42,
+        "turnover_y": 0,
+        "buy_condition_days": 23
+      }
+    },
+    "512010": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 2.0,
+        "mdd": -21.6,
+        "calmar": 0.09,
+        "sharpe": 0.23,
+        "monthly_win": 12.8,
+        "trades": 30,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 2.0,
+        "mdd": -21.6,
+        "calmar": 0.09,
+        "sharpe": 0.23,
+        "monthly_win": 12.8,
+        "trades": 30,
+        "turnover_y": 0,
+        "buy_condition_days": 19
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": 1.2,
+        "mdd": -21.8,
+        "calmar": 0.05,
+        "sharpe": 0.16,
+        "monthly_win": 14.1,
+        "trades": 30,
+        "turnover_y": 0,
+        "buy_condition_days": 19
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 2.4,
+        "mdd": -21.9,
+        "calmar": 0.11,
+        "sharpe": 0.26,
+        "monthly_win": 11.5,
+        "trades": 26,
+        "turnover_y": 0,
+        "buy_condition_days": 15
+      },
+      "different_buy_condition_days": 4,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": 1.6,
+        "mdd": -21.8,
+        "calmar": 0.07,
+        "sharpe": 0.2,
+        "monthly_win": 12.8,
+        "trades": 26,
+        "turnover_y": 0,
+        "buy_condition_days": 15
+      }
+    },
+    "512480": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 9.3,
+        "mdd": -28.1,
+        "calmar": 0.33,
+        "sharpe": 0.59,
+        "monthly_win": 16.7,
+        "trades": 32,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 9.3,
+        "mdd": -28.1,
+        "calmar": 0.33,
+        "sharpe": 0.59,
+        "monthly_win": 16.7,
+        "trades": 32,
+        "turnover_y": 0,
+        "buy_condition_days": 21
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": 8.6,
+        "mdd": -27.0,
+        "calmar": 0.32,
+        "sharpe": 0.55,
+        "monthly_win": 16.7,
+        "trades": 32,
+        "turnover_y": 0,
+        "buy_condition_days": 21
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 7.1,
+        "mdd": -28.1,
+        "calmar": 0.25,
+        "sharpe": 0.49,
+        "monthly_win": 15.4,
+        "trades": 30,
+        "turnover_y": 0,
+        "buy_condition_days": 17
+      },
+      "different_buy_condition_days": 4,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": 6.5,
+        "mdd": -27.0,
+        "calmar": 0.24,
+        "sharpe": 0.46,
+        "monthly_win": 15.4,
+        "trades": 30,
+        "turnover_y": 0,
+        "buy_condition_days": 17
+      }
+    },
+    "512660": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 9.8,
+        "mdd": -18.4,
+        "calmar": 0.53,
+        "sharpe": 0.61,
+        "monthly_win": 17.9,
+        "trades": 40,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 9.8,
+        "mdd": -18.4,
+        "calmar": 0.53,
+        "sharpe": 0.61,
+        "monthly_win": 17.9,
+        "trades": 40,
+        "turnover_y": 0,
+        "buy_condition_days": 30
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": 7.2,
+        "mdd": -21.9,
+        "calmar": 0.33,
+        "sharpe": 0.48,
+        "monthly_win": 17.9,
+        "trades": 40,
+        "turnover_y": 0,
+        "buy_condition_days": 30
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 9.8,
+        "mdd": -18.4,
+        "calmar": 0.53,
+        "sharpe": 0.61,
+        "monthly_win": 17.9,
+        "trades": 40,
+        "turnover_y": 0,
+        "buy_condition_days": 30
+      },
+      "different_buy_condition_days": 0,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": 7.2,
+        "mdd": -21.9,
+        "calmar": 0.33,
+        "sharpe": 0.48,
+        "monthly_win": 17.9,
+        "trades": 40,
+        "turnover_y": 0,
+        "buy_condition_days": 30
+      }
+    },
+    "515030": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 8.8,
+        "mdd": -17.1,
+        "calmar": 0.52,
+        "sharpe": 0.65,
+        "monthly_win": 16.7,
+        "trades": 24,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 8.8,
+        "mdd": -17.1,
+        "calmar": 0.52,
+        "sharpe": 0.65,
+        "monthly_win": 16.7,
+        "trades": 24,
+        "turnover_y": 0,
+        "buy_condition_days": 21
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": 8.3,
+        "mdd": -17.2,
+        "calmar": 0.48,
+        "sharpe": 0.62,
+        "monthly_win": 16.7,
+        "trades": 24,
+        "turnover_y": 0,
+        "buy_condition_days": 21
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 8.8,
+        "mdd": -17.1,
+        "calmar": 0.52,
+        "sharpe": 0.65,
+        "monthly_win": 16.7,
+        "trades": 24,
+        "turnover_y": 0,
+        "buy_condition_days": 16
+      },
+      "different_buy_condition_days": 5,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": 8.3,
+        "mdd": -17.2,
+        "calmar": 0.48,
+        "sharpe": 0.62,
+        "monthly_win": 16.7,
+        "trades": 24,
+        "turnover_y": 0,
+        "buy_condition_days": 16
+      }
+    },
+    "515880": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 17.7,
+        "mdd": -18.4,
+        "calmar": 0.96,
+        "sharpe": 0.93,
+        "monthly_win": 17.9,
+        "trades": 36,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 17.7,
+        "mdd": -18.4,
+        "calmar": 0.96,
+        "sharpe": 0.93,
+        "monthly_win": 17.9,
+        "trades": 36,
+        "turnover_y": 0,
+        "buy_condition_days": 30
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": -1.2,
+        "mdd": -69.7,
+        "calmar": -0.02,
+        "sharpe": 0.22,
+        "monthly_win": 19.2,
+        "trades": 36,
+        "turnover_y": 0,
+        "buy_condition_days": 30
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 18.9,
+        "mdd": -17.8,
+        "calmar": 1.06,
+        "sharpe": 0.99,
+        "monthly_win": 17.9,
+        "trades": 32,
+        "turnover_y": 0,
+        "buy_condition_days": 26
+      },
+      "different_buy_condition_days": 4,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": -0.1,
+        "mdd": -69.7,
+        "calmar": -0.0,
+        "sharpe": 0.26,
+        "monthly_win": 19.2,
+        "trades": 32,
+        "turnover_y": 0,
+        "buy_condition_days": 26
+      }
+    },
+    "518880": {
+      "original_function": {
+        "n": 1580,
+        "cagr": 4.9,
+        "mdd": -13.1,
+        "calmar": 0.38,
+        "sharpe": 0.56,
+        "monthly_win": 24.4,
+        "trades": 44,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1580,
+        "cagr": 4.9,
+        "mdd": -13.1,
+        "calmar": 0.38,
+        "sharpe": 0.56,
+        "monthly_win": 24.4,
+        "trades": 44,
+        "turnover_y": 0,
+        "buy_condition_days": 45
+      },
+      "research_next_open": {
+        "n": 1580,
+        "cagr": 4.4,
+        "mdd": -13.7,
+        "calmar": 0.32,
+        "sharpe": 0.5,
+        "monthly_win": 28.2,
+        "trades": 44,
+        "turnover_y": 0,
+        "buy_condition_days": 45
+      },
+      "live_same_close": {
+        "n": 1580,
+        "cagr": 5.5,
+        "mdd": -13.1,
+        "calmar": 0.42,
+        "sharpe": 0.62,
+        "monthly_win": 24.4,
+        "trades": 40,
+        "turnover_y": 0,
+        "buy_condition_days": 40
+      },
+      "different_buy_condition_days": 5,
+      "live_next_open": {
+        "n": 1580,
+        "cagr": 4.9,
+        "mdd": -12.6,
+        "calmar": 0.39,
+        "sharpe": 0.56,
+        "monthly_win": 28.2,
+        "trades": 40,
+        "turnover_y": 0,
+        "buy_condition_days": 40
+      }
+    },
+    "588000": {
+      "original_function": {
+        "n": 1444,
+        "cagr": 15.6,
+        "mdd": -19.0,
+        "calmar": 0.82,
+        "sharpe": 0.86,
+        "monthly_win": 18.3,
+        "trades": 22,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 1444,
+        "cagr": 15.6,
+        "mdd": -19.0,
+        "calmar": 0.82,
+        "sharpe": 0.86,
+        "monthly_win": 18.3,
+        "trades": 22,
+        "turnover_y": 0,
+        "buy_condition_days": 21
+      },
+      "research_next_open": {
+        "n": 1444,
+        "cagr": 14.6,
+        "mdd": -19.0,
+        "calmar": 0.77,
+        "sharpe": 0.82,
+        "monthly_win": 18.3,
+        "trades": 22,
+        "turnover_y": 0,
+        "buy_condition_days": 21
+      },
+      "live_same_close": {
+        "n": 1444,
+        "cagr": 15.6,
+        "mdd": -19.0,
+        "calmar": 0.82,
+        "sharpe": 0.86,
+        "monthly_win": 18.3,
+        "trades": 22,
+        "turnover_y": 0,
+        "buy_condition_days": 19
+      },
+      "different_buy_condition_days": 2,
+      "live_next_open": {
+        "n": 1444,
+        "cagr": 14.6,
+        "mdd": -19.0,
+        "calmar": 0.77,
+        "sharpe": 0.82,
+        "monthly_win": 18.3,
+        "trades": 22,
+        "turnover_y": 0,
+        "buy_condition_days": 19
+      }
+    },
+    "588200": {
+      "original_function": {
+        "n": 973,
+        "cagr": 9.2,
+        "mdd": -22.9,
+        "calmar": 0.4,
+        "sharpe": 0.62,
+        "monthly_win": 14.6,
+        "trades": 18,
+        "turnover_y": 0
+      },
+      "research_same_close": {
+        "n": 973,
+        "cagr": 9.2,
+        "mdd": -22.9,
+        "calmar": 0.4,
+        "sharpe": 0.62,
+        "monthly_win": 14.6,
+        "trades": 18,
+        "turnover_y": 0,
+        "buy_condition_days": 13
+      },
+      "research_next_open": {
+        "n": 973,
+        "cagr": 9.5,
+        "mdd": -23.8,
+        "calmar": 0.4,
+        "sharpe": 0.64,
+        "monthly_win": 14.6,
+        "trades": 18,
+        "turnover_y": 0,
+        "buy_condition_days": 13
+      },
+      "live_same_close": {
+        "n": 973,
+        "cagr": 9.0,
+        "mdd": -19.7,
+        "calmar": 0.46,
+        "sharpe": 0.63,
+        "monthly_win": 14.6,
+        "trades": 16,
+        "turnover_y": 0,
+        "buy_condition_days": 11
+      },
+      "different_buy_condition_days": 4,
+      "live_next_open": {
+        "n": 973,
+        "cagr": 9.1,
+        "mdd": -21.1,
+        "calmar": 0.43,
+        "sharpe": 0.64,
+        "monthly_win": 14.6,
+        "trades": 16,
+        "turnover_y": 0,
+        "buy_condition_days": 11
+      }
+    }
+  },
+  "bb_std_probe": {
+    "bb_std_2": 10.4,
+    "bb_std_3": 10.4,
+    "expected_bb_std_3": 10.6
+  },
+  "notes": [
+    "Original research functions extracted through AST, no external data requests",
+    "Next-open variants: S4 decisions at close, execute next open, 5bp per side",
+    "Diagnostic historical comparisons, no slippage/capital or independent out-of-sample validation"
+  ]
+}

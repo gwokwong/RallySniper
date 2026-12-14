@@ -455,6 +455,12 @@
             </p>
             <ElDivider style="margin:12px 0" />
             <div class="flex items-center justify-between mb-1">
+              <span class="text-xs text-gray-500">盘中弱转强：昨日断板/炸板，今日先弱后强；买入候选提醒，规则待验证</span>
+              <ElSwitch v-model="config.scan.intraday_wzq_enabled" size="small" />
+            </div>
+            <p class="text-xs text-gray-400">独立监控，至少每45秒检测；状态与触发价在「全市场机会」页查看，不自动下单。</p>
+            <ElDivider style="margin:12px 0" />
+            <div class="flex items-center justify-between mb-1">
               <span class="text-xs text-gray-500">盘中形态监控（全市场反包进行中/N日新高突破，触发即提醒，每票每日一次）</span>
               <ElSwitch v-model="config.scan.pattern_watch_enabled" size="small" />
             </div>
@@ -903,14 +909,19 @@
             </ElFormItem>
             <ElDivider style="margin:12px 0" />
             <div class="flex items-center justify-between mb-1">
-              <span class="text-xs text-gray-500">早盘快评（9:31 竞价结束后：昨日涨停开盘溢价读数+候选高开排行+激进版组合）</span>
+              <span class="text-xs text-gray-500">竞价买入：提前候选 + 开盘前复核（站内通知与邮件）</span>
+              <ElSwitch v-model="config.scan.auction_buy_enabled" size="small" />
             </div>
-            <ElFormItem label="发送时点">
-              <ElInput v-model="config.scan.early_review_time" placeholder="09:31" style="width:100%" />
+            <ElFormItem label="提前提醒时点">
+              <ElInput v-model="config.scan.lanban_auction_time" placeholder="09:23" style="width:100%" />
+            </ElFormItem>
+            <ElFormItem label="撮合后复核时点">
+              <ElInput v-model="config.scan.early_review_time" placeholder="09:26" style="width:100%" />
             </ElFormItem>
             <p class="text-xs text-gray-400 m-0">
-              集合竞价口径（9:25撮合后的开盘价）；承接区=高开2~6%（有承接可介入），≥7%归入追高危险不进组合；
-              ⚠️激进版组合为信号未确认的前置参考，正式确认以点火+尾盘推送为准，生命线跌破即放弃。
+              9:18预计算策略候选；提前提醒限9:20~9:24，按买一报价给参考上限与防守位；复核限9:25~9:29，
+              使用撮合开盘价，展示“可考虑 / 观察 / 放弃”和分类变化。9:24、9:28补查及重试失败渠道，成功渠道不重复发送。
+              高开候选仍需市场闸门放行；烂板、断板保留观察，等待盘中确认。新买A股当日不能卖出。
             </p>
             <ElDivider style="margin:12px 0" />
             <div class="flex items-center justify-between mb-1">
@@ -1033,7 +1044,9 @@ const config = reactive<any>({
     touch_strong_reset_enabled: false, touch_strong_pct: 5.0,
     a_kill_skip_enabled: false, a_kill_days: 3, a_kill_down_days: 5, a_kill_cum_drop: 15.0,
     vp_combo_filter_enabled: true, vp_combo_exclude_c4: false,
-    pattern_watch_enabled: true, pattern_poll_minutes: 3, pattern_fast_seconds: 45, war_map_time: '09:25', lunch_review_time: '11:35', tdx_enabled: true, tdx_time: '15:15', early_review_time: '09:31',
+    intraday_wzq_enabled: true,
+    auction_buy_enabled: true, lanban_auction_time: '09:23',
+    pattern_watch_enabled: true, pattern_poll_minutes: 3, pattern_fast_seconds: 45, war_map_time: '09:25', lunch_review_time: '11:35', tdx_enabled: true, tdx_time: '15:15', early_review_time: '09:26',
     pattern_board_alert: true, pattern_board_anomaly_pct: 1.9, pattern_board_down_pct: 2.3,
     available_capital: 8000, alloc_max_count: 2, commission_rate: 0.0001, commission_min: 1,
     pattern_break_high_days: 20, pattern_break_vr: 1.5, pattern_max_alerts: 20

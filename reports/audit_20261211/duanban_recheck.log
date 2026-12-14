@@ -1,0 +1,283 @@
+1000/5207 files, 16116 events, 3.1s
+2000/5207 files, 27660 events, 5.6s
+3000/5207 files, 32495 events, 7.8s
+4000/5207 files, 45689 events, 10.3s
+5000/5207 files, 55587 events, 12.6s
+{
+  "files": 5207,
+  "events": 56093,
+  "event_range": [
+    "2021-01-11",
+    "2026-11-26"
+  ],
+  "by_open": {
+    "低开<0": {
+      "legacy": {
+        "n": 7490,
+        "mean_pct": 1.1635,
+        "median_pct": 0.0,
+        "win_pct": 49.25
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 7490,
+        "mean_pct": 1.6391,
+        "median_pct": 0.0,
+        "win_pct": 49.25
+      },
+      "next_open": {
+        "n": 7486,
+        "mean_pct": -0.5853,
+        "median_pct": -1.3572,
+        "win_pct": 40.93
+      },
+      "next_close": {
+        "n": 7486,
+        "mean_pct": 0.1838,
+        "median_pct": -1.2329,
+        "win_pct": 44.07
+      }
+    },
+    "平开0~2": {
+      "legacy": {
+        "n": 1930,
+        "mean_pct": 0.6904,
+        "median_pct": -0.1465,
+        "win_pct": 48.86
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 1930,
+        "mean_pct": 0.5383,
+        "median_pct": -0.1465,
+        "win_pct": 48.86
+      },
+      "next_open": {
+        "n": 1928,
+        "mean_pct": -0.8672,
+        "median_pct": -1.5906,
+        "win_pct": 36.93
+      },
+      "next_close": {
+        "n": 1928,
+        "mean_pct": -0.4962,
+        "median_pct": -1.405,
+        "win_pct": 41.03
+      }
+    },
+    "高开2~5": {
+      "legacy": {
+        "n": 639,
+        "mean_pct": 1.2348,
+        "median_pct": 0.1648,
+        "win_pct": 50.08
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 639,
+        "mean_pct": 0.0346,
+        "median_pct": 0.1648,
+        "win_pct": 50.08
+      },
+      "next_open": {
+        "n": 638,
+        "mean_pct": -1.5664,
+        "median_pct": -2.4406,
+        "win_pct": 36.21
+      },
+      "next_close": {
+        "n": 638,
+        "mean_pct": -0.5707,
+        "median_pct": -1.4633,
+        "win_pct": 43.1
+      }
+    },
+    "高开>=5": {
+      "legacy": {
+        "n": 222,
+        "mean_pct": 6.07,
+        "median_pct": 9.6709,
+        "win_pct": 79.28
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 222,
+        "mean_pct": -0.2596,
+        "median_pct": 0.7596,
+        "win_pct": 54.05
+      },
+      "next_open": {
+        "n": 222,
+        "mean_pct": -2.417,
+        "median_pct": -2.36,
+        "win_pct": 43.69
+      },
+      "next_close": {
+        "n": 222,
+        "mean_pct": -1.5582,
+        "median_pct": -0.4057,
+        "win_pct": 49.55
+      }
+    }
+  },
+  "main_by_year": {
+    "2021": {
+      "legacy": {
+        "n": 132,
+        "mean_pct": 1.1446,
+        "median_pct": -0.3225,
+        "win_pct": 46.97
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 132,
+        "mean_pct": 0.0382,
+        "median_pct": -0.3225,
+        "win_pct": 46.97
+      },
+      "next_open": {
+        "n": 132,
+        "mean_pct": -0.7279,
+        "median_pct": -2.1898,
+        "win_pct": 39.39
+      },
+      "next_close": {
+        "n": 132,
+        "mean_pct": 0.3436,
+        "median_pct": -0.5431,
+        "win_pct": 43.94
+      }
+    },
+    "2022": {
+      "legacy": {
+        "n": 89,
+        "mean_pct": 2.0594,
+        "median_pct": 0.8698,
+        "win_pct": 52.81
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 89,
+        "mean_pct": 0.6156,
+        "median_pct": 0.8698,
+        "win_pct": 52.81
+      },
+      "next_open": {
+        "n": 89,
+        "mean_pct": -1.5566,
+        "median_pct": -1.7475,
+        "win_pct": 42.7
+      },
+      "next_close": {
+        "n": 89,
+        "mean_pct": -0.7288,
+        "median_pct": -1.1177,
+        "win_pct": 41.57
+      }
+    },
+    "2023": {
+      "legacy": {
+        "n": 46,
+        "mean_pct": 1.1212,
+        "median_pct": -1.0537,
+        "win_pct": 47.83
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 46,
+        "mean_pct": -0.1108,
+        "median_pct": -1.0537,
+        "win_pct": 47.83
+      },
+      "next_open": {
+        "n": 46,
+        "mean_pct": -2.221,
+        "median_pct": -3.1274,
+        "win_pct": 32.61
+      },
+      "next_close": {
+        "n": 46,
+        "mean_pct": -1.038,
+        "median_pct": -1.5813,
+        "win_pct": 43.48
+      }
+    },
+    "2024": {
+      "legacy": {
+        "n": 140,
+        "mean_pct": -0.2582,
+        "median_pct": -2.7811,
+        "win_pct": 40.0
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 140,
+        "mean_pct": -1.3173,
+        "median_pct": -2.7811,
+        "win_pct": 40.0
+      },
+      "next_open": {
+        "n": 140,
+        "mean_pct": -3.5008,
+        "median_pct": -5.2098,
+        "win_pct": 23.57
+      },
+      "next_close": {
+        "n": 140,
+        "mean_pct": -3.3282,
+        "median_pct": -5.3313,
+        "win_pct": 31.43
+      }
+    },
+    "2025": {
+      "legacy": {
+        "n": 121,
+        "mean_pct": 1.7996,
+        "median_pct": 0.8306,
+        "win_pct": 54.55
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 121,
+        "mean_pct": 0.5613,
+        "median_pct": 0.8306,
+        "win_pct": 54.55
+      },
+      "next_open": {
+        "n": 121,
+        "mean_pct": -1.1142,
+        "median_pct": -2.1053,
+        "win_pct": 38.02
+      },
+      "next_close": {
+        "n": 121,
+        "mean_pct": 0.1025,
+        "median_pct": -0.873,
+        "win_pct": 48.76
+      }
+    },
+    "2026": {
+      "legacy": {
+        "n": 111,
+        "mean_pct": 1.9955,
+        "median_pct": 1.4338,
+        "win_pct": 60.36
+      },
+      "intraday_corrected_NON_EXECUTABLE": {
+        "n": 111,
+        "mean_pct": 0.7554,
+        "median_pct": 1.4338,
+        "win_pct": 60.36
+      },
+      "next_open": {
+        "n": 110,
+        "mean_pct": -0.3422,
+        "median_pct": -0.6046,
+        "win_pct": 42.73
+      },
+      "next_close": {
+        "n": 110,
+        "mean_pct": 1.4243,
+        "median_pct": 0.4729,
+        "win_pct": 51.82
+      }
+    }
+  },
+  "limitations": [
+    "Current survivor universe and names; same as original study",
+    "No fees, slippage, lot sizes, suspension/limit-down execution model",
+    "Intraday column is non-executable for newly bought A shares",
+    "T+2 variants are diagnostic alternatives, not a validated replacement"
+  ]
+}

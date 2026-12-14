@@ -151,6 +151,15 @@ def test_etf_intraday_alerts() -> None:
     sent: list[str] = []
     from app import notifier
     real_bc, real_spot, real_bars = notifier.broadcast, etfwatch.spot_map, etfwatch._load_bars
+    from app.config import AppConfig, NotifierConfig
+    real_load = etfwatch.load_config
+    test_cfg = AppConfig()
+    test_cfg.notification = [NotifierConfig(enabled=True)]
+    test_cfg.etf.vwap_enabled = False
+    test_cfg.etf.rapid_enabled = False
+    test_cfg.etf.spike_enabled = False
+    test_cfg.etf.trail_enabled = False
+    etfwatch.load_config = lambda: test_cfg
     notifier.broadcast = lambda ch, title, body, sig=None: (  # type: ignore[assignment]
         sent.append(title), [{"success": True}])[1]
 
@@ -175,11 +184,14 @@ def test_etf_intraday_alerts() -> None:
     etfwatch._intraday_date = None
     try:
         r = etfwatch.intraday_check()
+        check("两条预警等待合并，不立即发送", len(sent) == 0, str(sent))
+        etfwatch._flush_intraday_buffer(etfwatch.load_config(), force=True)
     finally:
         notifier.broadcast = real_bc  # type: ignore[assignment]
         etfwatch.spot_map = real_spot  # type: ignore[assignment]
         etfwatch._load_bars = real_bars  # type: ignore[assignment]
         etfwatch._held_codes = real_held  # type: ignore[assignment]
+        etfwatch.load_config = real_load
         etfwatch._intraday_alerted.clear()
     alerts = r.get("alerts") or []
     kinds = {a["code"]: a["kind"] for a in alerts}

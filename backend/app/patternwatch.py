@@ -60,6 +60,8 @@ def _prev_day_row(code: str, prev_day: str) -> int | None:
     dl = replay._dlists.get(code)
     if not dl:
         return None
+    raw = str(prev_day).replace("-", "")[:8]
+    prev_day = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
     i = bisect_left(dl, prev_day)
     if i < len(dl) and dl[i] == prev_day:
         return i
@@ -148,7 +150,7 @@ def poll_fast() -> dict[str, Any]:
         if not state.prepared:
             return {"checked": False, "reason": "候选池未就绪（等待慢车道首次预计算）"}
         rev = set(state.rev_candidates)
-        alerted = state.alerted
+        alerted = set(state.alerted)
         day_alerts = state.day_alerts
         cap = int(cfg.scan.pattern_max_alerts)
     # 鬼手抄底·5日内信号股：纳入盘中关注（二次启动≥3%即提醒）
@@ -210,7 +212,7 @@ def poll_fast() -> dict[str, Any]:
                     alerted.add(f"{code}:lanban")
                     day_alerts += 1
                     tag = f"{q_l['streak']}进{q_l['streak'] + 1}"
-                    new.append({"code": code, "name": nm, "pattern": f"烂板接力·{tag}封板",
+                    new.append({"code": code, "name": str(q.get("name") or code), "pattern": f"烂板接力·{tag}封板",
                                 "price": round(price_f, 2), "pct": round(float(q.get("change_pct") or 0), 2),
                                 "vr": round(vr_today, 2),
                                 "detail": (f"昨日换手烂板（放量{q_l['vol_ratio_1d']}倍），今日放量封板（量比{vr_today:.1f}）"
@@ -285,11 +287,6 @@ def poll_fast() -> dict[str, Any]:
                     "vr": round(float(q["volume_ratio"]), 2) if q.get("volume_ratio") else None,
                     "detail": (f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"
                                f"（生命线={wash_close:.2f}，跌破即形态失败）")})
-    with state._lock:
-        state.day_alerts = max(day_alerts, state.day_alerts)
-        if new:
-            cur = list(state.last_new or [])
-            state.last_new = (cur + new)[-50:]
     if new:
         title = f"【盘中快车道】{now_hm} {len(new)} 只异动（反包/接力/连板）"
         body = ("触发时间：" + now_hm + "\n" +
@@ -302,15 +299,21 @@ def poll_fast() -> dict[str, Any]:
         notifications.add(title, body, rows, kind="pattern")
         if cfg.notification:
             notifier.broadcast(cfg.notification, title, body, rows)
+        with state._lock:
+            if state.date == today:
+                state.alerted.update(alerted)
+                state.day_alerts = max(day_alerts, state.day_alerts)
+                state.last_new = (list(state.last_new or []) + new)[-50:]
     return {"checked": True, "new": new}
 
 
-def war_map(top_n: int = 15) -> dict[str, Any]:
+def war_map(top_n: int = 15, session_date: str | None = None) -> dict[str, Any]:
     """盘前作战地图：今日反包候选名单 + 生命线 + 昨日情绪背景（9:25 发送）。"""
     cfg = load_config()
     dates = replay.trading_dates()
     eff = ds.effective_trading_date()
-    today = eff["date"]
+    raw = str(session_date or eff["date"]).replace("-", "")
+    today = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
     pos = [k for k, d in enumerate(dates) if d < today]
     if not pos:
         return {"success": False, "error": "无前置交易日"}
@@ -321,7 +324,7 @@ def war_map(top_n: int = 15) -> dict[str, Any]:
         return {"success": False, "error": f"候选池预计算失败: {str(exc)[:80]}"}
     with state._lock:
         rev = sorted(state.rev_candidates)
-        state.date = today
+        state.date = today.replace("-", "")
     names = ds.stock_code_names()
     imap = ds.industry_map_full()
     lb = int(cfg.strategy_rules.wash_lookback)
@@ -350,7 +353,7 @@ def war_map(top_n: int = 15) -> dict[str, Any]:
     rows.sort(key=lambda r: r["wash_date"], reverse=True)
     sent = replay.market_sentiment().get(prev_day, {})
     return {"success": True, "prev_date": prev_day, "n_candidates": len(rows),
-            "candidates": rows[:top_n], "total_rows": len(rows),
+            "candidates": rows[:top_n] if top_n > 0 else rows, "total_rows": len(rows),
             "sentiment": {"bomb_rate": sent.get("bomb_rate"),
                           "max_streak": sent.get("max_streak"),
                           "bomb_max": float(cfg.market_regime.ignition_bomb_rate_max)},
@@ -376,7 +379,7 @@ def poll() -> dict[str, Any]:
 
     if not state.prepared:
         dates = replay.trading_dates()
-        pos = [k for k, d in enumerate(dates) if d < today]
+        pos = [k for k, d in enumerate(dates) if str(d).replace("-", "")[:8] < str(today).replace("-", "")[:8]]
         if not pos:
             return {"checked": False, "reason": "无前置交易日"}
         _prepare_day(dates[pos[-1]])
@@ -387,10 +390,12 @@ def poll() -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
 
-    quotes = ds.spot_quote_map()
+    with state._lock:
+        codes = set(state.high_base) | set(state.rev_candidates) | set(state.wzt_base)
+        if cfg.scan.pattern_board_alert:
+            codes.update(state.industry_map)
+    quotes = ds.spot_quote_map(sorted(codes)) if codes else {}
     if not quotes:
-        with state._lock:
-            state.alerted.clear()
         return {"checked": True, "reason": "行情快照不可用，跳过本轮"}
 
     mfilter = cfg.market_filter
@@ -398,7 +403,7 @@ def poll() -> dict[str, Any]:
     cap = int(cfg.scan.pattern_max_alerts)
     new: list[dict[str, Any]] = []
     with state._lock:
-        alerted = state.alerted
+        alerted = set(state.alerted)
         day_alerts = state.day_alerts
         industry_map = dict(state.industry_map)
 
@@ -411,22 +416,20 @@ def poll() -> dict[str, Any]:
     board_round: list[dict[str, Any]] = []   # 本轮新触发的板块（拉涨/砸盘混合）
 
     def _board_fire(ind: str, bp: float, members: int | None) -> None:
+        nonlocal day_alerts
         direction = "拉涨" if bp >= up_th else "砸盘"
-        if f"{ind}:{direction}" in state.board_alerted:
+        if f"{ind}:{direction}" in state.board_alerted or day_alerts >= cap:
             return
-        state.board_alerted.add(f"{ind}:{direction}")
         label = (f"行业板块涨跌 {bp:+.1f}%" if members is None
                  else f"行业聚合涨跌中位 {bp:+.1f}%（成分 {members} 只）")
         new.append({"code": "--", "name": f"板块·{ind}", "pattern": f"板块异动·{direction}",
                     "price": None, "pct": round(bp, 2), "vr": None, "detail": label})
-        if state.day_alerts >= cap:
-            return
-        state.day_alerts += 1
+        day_alerts += 1
         board_round.append({"ind": ind, "direction": direction, "pct": round(bp, 2),
                             "label": label})
 
     try:
-        bdf = ds.industry_boards()
+        bdf = ds.industry_boards() if cfg.scan.pattern_board_alert else None
     except Exception:  # noqa: BLE001
         bdf = None
     if bdf is not None and not bdf.empty and "涨跌幅" in bdf.columns:
@@ -442,7 +445,7 @@ def poll() -> dict[str, Any]:
                 _board_fire(ind, bp, None)
             elif bp <= -down_th:
                 _board_fire(ind, bp, None)
-    else:
+    elif cfg.scan.pattern_board_alert:
         # 回退：成分股中位口径（industry_map 为空时自动跳过）
         ind_pcts: dict[str, list[float]] = defaultdict(list)
         for code, q in quotes.items():
@@ -476,6 +479,9 @@ def poll() -> dict[str, Any]:
                     "\n纪律：上述板块候选暂停追入，持仓注意风险；跳空低开日先看市场高度与炸板率。")
             rows = _board_rows(downs, "砸盘")
             notifications.add(title, body, rows, kind="pattern")
+            with state._lock:
+                state.board_alerted.update(f"{b['ind']}:砸盘" for b in downs)
+                state.day_alerts += len(downs)
             if cfg.notification:
                 notifier.broadcast(cfg.notification, title, body, rows)
         if ups:
@@ -485,6 +491,9 @@ def poll() -> dict[str, Any]:
                     "\n该板块反包候选将优先进入主推精选；追高注意兑现节奏。")
             rows = _board_rows(ups, "拉涨")
             notifications.add(title, body, rows, kind="pattern")
+            with state._lock:
+                state.board_alerted.update(f"{b['ind']}:拉涨" for b in ups)
+                state.day_alerts += len(ups)
             if cfg.notification:
                 notifier.broadcast(cfg.notification, title, body, rows)
 
@@ -540,7 +549,7 @@ def poll() -> dict[str, Any]:
                                 "detail": f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"})
 
         # 形态2：N日新高突破（首次越线 + 量比≥阈值）
-        if f"{code}:brk" not in alerted:
+        if day_alerts < cap and f"{code}:brk" not in alerted:
             base = state.high_base.get(code)
             if base and base > 0 and price > base * 1.002 and vr is not None and vr >= vr_min:
                 alerted.add(f"{code}:brk")
@@ -552,7 +561,7 @@ def poll() -> dict[str, Any]:
                                        "（⚠️ 该形态回测期望为负，勿作买点）")})
 
         # 形态3：涨停缩量突破（用户战法：近10日有涨停→缩量≥3日不破涨停日最低→放量突破区间最高）
-        if f"{code}:wzt" not in alerted:
+        if day_alerts < cap and f"{code}:wzt" not in alerted:
             wb = state.wzt_base.get(code)
             if wb and price > wb["ph"] and vr is not None and vr >= vr_min:
                 low_today = q.get("low")
@@ -565,11 +574,6 @@ def poll() -> dict[str, Any]:
                                 "detail": (f"突破{wb['ldate'][5:]}涨停以来区间最高{wb['ph']:.2f}"
                                            f"（缩量≥3日不破{wb['low']:.2f}），量比{vr:.1f}"
                                            "（⚠️ 该形态回测期望为负，勿作买点）")})
-
-    with state._lock:
-        state.last_new = new
-        # 板块异动直接累加在 state 上，个股计数在局部：取并集避免互相覆盖
-        state.day_alerts = max(day_alerts, state.day_alerts)
 
     # 个股形态才发汇总提醒；板块异动已发专属提醒，不重复占用邮件额度
     stock_new = [x for x in new if not str(x.get("name", "")).startswith("板块·")]
@@ -589,9 +593,15 @@ def poll() -> dict[str, Any]:
                  "change_pct": x.get("pct") or 0, "reasons": [x.get("detail", "")]}
                 for x in stock_new]
         notifications.add(title, body, rows, kind="pattern")
+        with state._lock:
+            if state.date == today:
+                state.alerted.update(alerted)
+                state.day_alerts += len(stock_new)
         if cfg.notification:
             notifier.broadcast(cfg.notification, title, body, rows)
 
+    with state._lock:
+        state.last_new = new
     return {"checked": True, "new": new, "day_alerts": state.day_alerts}
 
 
@@ -608,7 +618,7 @@ def ignition_picks(top_n: int = 4) -> dict[str, Any]:
         need_prep = state.date != today or not state.prepared
     if need_prep:
         dates = replay.trading_dates()
-        pos = [k for k, d in enumerate(dates) if d < today]
+        pos = [k for k, d in enumerate(dates) if str(d).replace("-", "")[:8] < str(today).replace("-", "")[:8]]
         if not pos:
             return {"picks": [], "reason": "无前置交易日"}
         try:

@@ -13,6 +13,16 @@ export const monitorRoutes: AppRouteRecord = {
   },
   children: [
     {
+      path: 'screen',
+      name: 'MonitorScreen',
+      component: '/monitor/screen',
+      meta: {
+        title: 'menus.monitor.screen',
+        icon: 'ri:radar-line',
+        isFullPage: true
+      }
+    },
+    {
       path: 'overview',
       name: 'MonitorOverview',
       component: '/monitor/overview',

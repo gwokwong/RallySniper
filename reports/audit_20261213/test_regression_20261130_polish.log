@@ -1,0 +1,43 @@
+
+[A] 资金异动口径
+  OK    四档可用 → 标签为「主力」
+  OK    四档可用 → flow_source 正确
+  OK    四档可用 → 净占比按成交额算
+  OK    四档可用但无命中 → 返回空且不降级
+  OK    降级 → 有结果
+  OK    降级 → 标签为「主动」
+  OK    降级 → 文案不得称「主力」
+  OK    降级 → flow_source=active_sides
+  OK    一字板 → sealed=True
+
+[B] 个股异动取数路径
+  OK    自选路径不触发全市场快照
+  OK    自选路径涨幅命中
+  OK    缺字段标的缺量比也不抛
+  OK    全市场结果上限 200 条
+
+[C] 预确认接通
+  OK    preconfirm 默认停发（并入尾盘优选邮件）
+  OK    preconfirm 注册由 preconfirm_enabled 门控
+  OK    start/refresh 任务集合一致
+  OK    silent=True → 不推通知
+  OK    silent=True → 仍算出买入候选
+  OK    未启用 → 返回 error 不抛
+
+[D] 时点可配
+  OK    sentiment_panel_time 默认 15:18
+  OK    start 读配置而非硬编码
+  OK    refresh 读配置而非硬编码
+  OK    源码无 hour=15, minute=18 硬编码
+  OK    可改为自定义时点
+
+[E] 板块兜底与字段完整性
+  OK    东财空 → 回退同花顺
+  OK    同花顺「板块」列可解析
+  OK    同花顺「领涨股」可解析
+  OK    leader_pct 有返回（页面在用）
+  OK    上涨/下跌家数解析
+  OK    按涨跌幅降序
+
+==============================================
+===== 通过 30 / 30 =====

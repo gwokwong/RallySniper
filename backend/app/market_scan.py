@@ -521,9 +521,9 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
             if ignition.get("ignited") and cfg.market_regime.ignition_bomb_gate_enabled:
                 try:
                     from . import replay as _rp
-                    dts = _rp.trading_dates()
-                    pos = dts.index(eff["date"]) if eff["date"] in dts else -1
-                    prev_d = dts[pos - 1] if pos >= 1 else None
+                    target = str(eff["date"]).replace("-", "")[:8]
+                    dts = [d for d in _rp.trading_dates() if str(d).replace("-", "")[:8] < target]
+                    prev_d = dts[-1] if dts else None
                     br = (_rp.market_sentiment().get(prev_d, {}) or {}).get("bomb_rate") if prev_d else None
                     br_max = float(cfg.market_regime.ignition_bomb_rate_max)
                     ignition["bomb_rate_prev"] = br
@@ -549,10 +549,10 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
         if ignition.get("ignited") and cfg.market_regime.momentum_dead_zone_enabled:
             try:
                 from . import replay as _rp2
-                dts2 = _rp2.trading_dates()
-                pos2 = dts2.index(eff["date"]) if eff["date"] in dts2 else -1
-                prev2 = dts2[pos2 - 1] if pos2 >= 1 else None
-                mom = (_rp2.market_momentum(5).get(prev2, 0)) if prev2 else None
+                target = str(eff["date"]).replace("-", "")[:8]
+                dts2 = [d for d in _rp2.trading_dates() if str(d).replace("-", "")[:8] < target]
+                prev2 = dts2[-1] if dts2 else None
+                mom = (_rp2.market_momentum(5).get(prev2)) if prev2 else None
                 lo_dz = float(cfg.market_regime.momentum_dead_low)
                 hi_dz = float(cfg.market_regime.momentum_dead_high)
                 ignition["market_momentum_prev"] = mom

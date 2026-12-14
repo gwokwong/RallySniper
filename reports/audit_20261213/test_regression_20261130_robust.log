@@ -1,0 +1,115 @@
+
+[1] /api/tdx/latest 不再阻塞请求线程
+  ✓ 未命中缓存时立即返回（<1s）
+  ✓ 返回 computing=True
+  ✓ signals 为空但结构完整
+  ✓ 单飞：并发 5 次只算一份
+  ✓ 后台线程算完后写入内存缓存
+  ✓ 再请求直接命中缓存（<0.3s）
+  ✓ 缓存含信号且可 JSON 序列化
+  ✓ block=True 同步返回结果
+  ✓ block=True 只算一份
+[tdxwatch] latest_signals 计算失败: 数据源坏掉
+  ✓ 失败被记录（前端可见 error）
+  ✓ 失败后 60 秒内不再重算
+  ✓ 失败态返回 computing 且不抛异常
+
+[2] 通达信结果磁盘缓存（进程重启后不重算）
+  ✓ 落盘成功
+  ✓ 读回一致
+  ✓ key 不匹配不命中
+  ✓ 坏缓存不抛异常（按未命中处理）
+  ✓ 落盘不留 .tmp
+
+[3] CCI 向量化与原公式逐位一致（提速 12 倍的前提）
+  ✓ raw=True 与默认实现结果相同
+  ✓ 输出 7 个信号序列
+  ✓ 每个序列长度与 K 线对齐
+  ✓ 无 NaN（fillna(False) 生效）
+
+[4] 单只脏 K 线不拖垮整轮计算
+  ✓ 脏标的被跳过、好标的照常出结果
+  ✓ 不抛异常且 key 正确
+
+[5] config.json 原子写 + 坏文件备份（数据不丢）
+  ✓ 首次写入可解析
+  ✓ 不留 .tmp 半截文件
+[config] 配置保存失败: 模拟磁盘满
+  ✓ replace 失败时原文件仍完整可解析
+  ✓ replace 失败不破坏内存配置
+[config] 配置文件解析失败，已备份到 config.broken-20261213-084009.json，本次使用默认配置: Expecting value: line 1 column 26 (char 25)
+  ✓ 损坏文件被备份
+  ✓ 备份内容 = 原始损坏内容
+  ✓ 回退到默认配置可用
+  ✓ 备份后写出的是合法 JSON
+
+[6] 纸面持仓状态原子写（半截 JSON = 卖出预警静默失效）
+  ✓ 写入后可读回
+  ✓ 不留 .tmp
+  ✓ 损坏状态按空处理不抛异常
+
+[7] TTLCache：失败指数退避 / 失败表有上限 / 并发安全
+      第 1 次失败后冷却 120s
+      第 2 次失败后冷却 240s
+      第 3 次失败后冷却 480s
+      第 4 次失败后冷却 960s
+  ✓ 退避 120→240→480→960
+  ✓ 退避有上限（≤1800s）
+  ✓ 冷却期内不再触发 fetch
+  ✓ is_degraded 与退避一致
+  ✓ 成功后熔断清零
+  ✓ 失败表受键上限约束
+  ✓ 旧失败项被淘汰（不是全留）
+  ✓ 12 线程 × 50 次并发无异常
+
+[8] 上游脏数据（字符串/NaN/inf/None/缺字段）不产生 500
+  ✓ _f 处理 None
+  ✓ _f 处理字符串数字
+  ✓ _f 处理非数字字符串
+  ✓ _f 处理 NaN
+  ✓ _f 处理 inf
+  ✓ _f 处理 bool
+  ✓ stockflow._f 同口径
+[datasource] etf_fund_map 第1页失败(已重试3次): HTTPSConnectionPool(host='push2.eastmoney.com', port=443): M
+[etfwatch] 东财主力资金不可用，30 分钟内只用腾讯口径（主动买卖+折溢价）
+  ✓ 6 组脏数据 × 5 个入口全部不抛异常/无 NaN
+  ✓ 字符串价格 → 返回 None 而不是抛异常
+  ✓ 正常数据仍出画像
+  ✓ 画像无 NaN
+
+[9] 未捕获异常返回 JSON（前端按 {code,msg,data} 解析）
+ValueError: boom
+
+  ✓ 状态码 500
+  ✓ 结构为 code/msg/data
+  ✓ msg 带异常类型便于定位
+  ✓ body 是合法 JSON（非纯文本 500）
+
+[10] 调度器 start() 与 refresh() 的任务表一致
+  ✓ start() 成功
+  ✓ refresh() 可重复执行（幂等）
+  ✓ 任务集合一致
+  ✓ 同 id 的触发时间/参数/并发约束一致
+  ✓ 每个任务都限流并发=1
+  ✓ 每个任务都开启合并（coalesce）
+  ✓ 新增 tdx_latest 预热任务（15:14）
+
+========================================================
+通过 64 / 失败 0
+========================================================
+Exception in thread tdx-latest:
+Traceback (most recent call last):
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+    ~~~~~~~~^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/var/folders/1x/0r8rl8957q31yh0n9trs09nr0000gn/T/gupiao_audit_pjx8fa0k/backend/app/tdxwatch.py", line 281, in <lambda>
+    t = threading.Thread(target=lambda: _compute_and_store(dates, d, window),
+                                        ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/var/folders/1x/0r8rl8957q31yh0n9trs09nr0000gn/T/gupiao_audit_pjx8fa0k/backend/app/tdxwatch.py", line 251, in _compute_and_store
+    out = _compute_latest(dates, d, window)
+  File "/var/folders/1x/0r8rl8957q31yh0n9trs09nr0000gn/T/gupiao_audit_pjx8fa0k/backend/tests/test_regression_20261130_robust.py", line 137, in boom
+    raise RuntimeError("数据源坏掉")
+RuntimeError: 数据源坏掉

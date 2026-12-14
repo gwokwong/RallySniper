@@ -43,6 +43,12 @@ try:
     from app.config import AppConfig
 
     TMP = Path(tempfile.mkdtemp(prefix="etf_test_"))
+    # 合成行情会触发合并预警，禁止读取本机邮件渠道或改写真实配置。
+    C.CONFIG_FILE = TMP / "config.json"
+    C._config = AppConfig(notification=[])
+    ew.notifications.NOTIFY_FILE = TMP / "notifications.json"
+    ew.scanstore.DATA = TMP
+    ew.signalstore.DATA = TMP / "signals"
     ORIG = (ew.CACHE_DIR, ew.STATE_FILE, ew.ds.etf_history, ew.ds.effective_trading_date, ew.ds.etf_spot)
     ew.CACHE_DIR = TMP
     ew.STATE_FILE = TMP / "state.json"
@@ -193,7 +199,7 @@ try:
             # 次日高开 +2%：追入窗口
             ew.ds.effective_trading_date = lambda *a, **k: {"date": "20260323"}
             ref = st0["launch_pending"]["ref_price"]
-            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": ref * 1.02, "pct": None,
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": ref * 1.02, "open": ref * 1.02, "pre_close": ref, "pct": None,
                                               "volume": None, "turnover": None} for c, n in ew._pool_codes()]
             r1 = ew.intraday_check()
             go = [a for a in r1["alerts"] if "追入窗口" in a["kind"]]
@@ -205,7 +211,7 @@ try:
             ew._intraday_alerted.clear()
             ew._persist_state({ew._pool_codes()[0][0]: {"launch_pending": {"date": "2026-03-21",
                                 "ref_price": ref, "consumed": False}}})
-            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": ref * 0.98, "pct": None,
+            ew.ds.etf_spot = lambda ttl=30: [{"code": c, "name": n, "price": ref * 0.98, "open": ref * 0.98, "pre_close": ref, "pct": None,
                                               "volume": None, "turnover": None} for c, n in ew._pool_codes()]
             r3 = ew.intraday_check()
             no = [a for a in r3["alerts"] if "假突破" in a["kind"]]

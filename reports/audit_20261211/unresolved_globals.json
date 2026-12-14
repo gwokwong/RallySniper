@@ -1,0 +1,14 @@
+[
+  {
+    "file": "backend/app/patternwatch.py",
+    "scope": "poll_fast",
+    "name": "nm",
+    "line": 131
+  },
+  {
+    "file": "backend/app/scheduler.py",
+    "scope": "_signal_eval_job",
+    "name": "rp",
+    "line": 782
+  }
+]

@@ -1,0 +1,38 @@
+
+[A] 特征函数
+  OK    scaled: 20cm 折半
+  OK    scaled: 688 折半
+  OK    scaled: 主板原样
+  OK    weak_mao: 小额弱涨幅
+  OK    weak_mao: 涨幅达标保留
+  OK    weak_mao: 大额保留
+  OK    weak_mao: 20cm 缩放口径
+  OK    bonus: ≥10亿
+  OK    bonus: ≥5亿
+  OK    bonus: 小额惩罚
+  OK    bonus: 热门题材
+  OK    bonus: 昨日连板分歧重罚
+  OK    bonus: 昨日首板分歧轻罚
+
+[B] 策略池排序
+  OK    龙头优先（大额+强势+题材）
+  OK    连板分歧沉底
+  OK    弱杂毛硬滤
+  OK    排序 龙头>普通>分歧
+  OK    龙头字段回传
+
+[C] 技术补位池
+  OK    补位池硬滤弱杂毛（20cm 缩放口径）
+  OK    补位池保留普通
+  OK    题材大额排前
+
+[D] compose 复用
+  OK    hot/yzt 各只算一次（两池共享）
+
+[E] push 邮件标签
+  OK    push 成功且杂毛未入选
+  OK    热门题材标签
+  OK    连板分歧标签
+
+==============================================
+通过 25 项，失败 0 项

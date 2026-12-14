@@ -1,0 +1,35 @@
+
+[A] 合并逻辑
+  OK    compose 交易时段并入预确认
+  OK    资金分口径同时给出（可买/复核）
+  OK    非交易时段不并入预确认（15:38 明日候选口径）
+[tailpick] ETF 预确认计算失败: net down
+  OK    预确认计算失败 → 空三段不抛
+
+[B] 无个股仍发邮件
+  OK    无个股但 ETF 有建议 → compose 不为 None
+  OK    无个股时 tech_note 为空
+[datasource] etf_micro_map 第1批失败: HTTPSConnectionPool(host='qt.gtimg.cn', port=443): Max retri
+[datasource] etf_fund_map 第1页失败(已重试3次): HTTPSConnectionPool(host='push2.eastmoney.com', port=443): M
+[etfwatch] 东财主力资金不可用，30 分钟内只用腾讯口径（主动买卖+折溢价）
+  OK    个股与 ETF 全空 → compose 返回 None
+
+[C] push 邮件正文
+  OK    push 成功
+  OK    标题含四段计数
+  OK    正文无空个股段
+  OK    预确认独有买入候选入正文
+  OK    预确认独有卖出复核入正文
+  OK    临界观察入正文（重复码已剔）
+  OK    两口径同代码去重：510004 一行且备注合并
+  OK    落盘 json 含 etf_pre
+
+[D] 配置与调度
+  OK    preconfirm_enabled 默认 False
+  OK    start/refresh 任务表一致
+  OK    preconfirm 注册由 preconfirm_enabled 门控
+  OK    tailpick 两任务仍在表
+  OK    main.py 保留 /api/etf/preconfirm 预览路由
+
+==============================================
+通过 20 项，失败 0 项

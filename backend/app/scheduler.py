@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 from datetime import datetime
+from functools import wraps
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -21,6 +22,23 @@ from . import sellwatch, yesterday
 import json
 
 from .config import load_config
+
+
+class _TradingDayScheduler(BackgroundScheduler):
+    """启动和配置刷新共用的执行前检查，覆盖定时和间隔任务，不影响手动调用。"""
+
+    def add_job(self, func, *args, **kwargs):
+        # 日志轮转每天照常运行，自检邮件在任务内部判断。
+        if func is _daily_check_job:
+            return super().add_job(func, *args, **kwargs)
+
+        @wraps(func)
+        def run(*job_args, **job_kwargs):
+            if ds.is_trading_day():
+                return func(*job_args, **job_kwargs)
+
+        return super().add_job(run, *args, **kwargs)
+
 
 _scheduler: BackgroundScheduler | None = None
 _lock = threading.RLock()
@@ -113,7 +131,8 @@ def _rotate_local_log() -> None:
 def _daily_check_job() -> None:
     try:
         _rotate_local_log()
-        run_daily_check()
+        if ds.is_trading_day():
+            run_daily_check()
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 每日自检失败: {exc}")
 
@@ -138,6 +157,17 @@ def _pattern_fast_job() -> None:
             print(f"[scheduler] 快车道: 新增{len(r['new'])}条")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 快车道失败: {exc}")
+
+
+def _intraday_wzq_job() -> None:
+    """独立于形态快车道：昨日断板/炸板的盘中先弱后强确认。"""
+    try:
+        from . import intraday_wzq
+        r = intraday_wzq.poll()
+        if not r.get("success"):
+            print(f"[scheduler] 盘中弱转强: {r.get('reason')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 盘中弱转强失败: {exc}")
 
 
 def _tdx_job() -> None:
@@ -203,138 +233,12 @@ def _tdx_job() -> None:
 
 
 def _early_review_job() -> None:
-    """早盘快评（9:31）：集合竞价结束后立即发送——竞价版点火读数 + 候选高开排行 + 激进版组合。
-
-    定位：激进前置参考。正式确认信号仍以点火确认+14:00/14:40尾盘推送为准。
-    """
+    """9:25撮合后、9:30开盘前复核买入候选。"""
     try:
-        if ds.market_status()["status"] == "closed":
-            return
-        cfg2 = load_config()
-        eff = ds.effective_trading_date()
-        today = str(eff["date"])
-        if "-" not in today:
-            today = f"{today[:4]}-{today[4:6]}-{today[6:8]}"
-        dts = replay.trading_dates()
-        prev_list = [x for x in dts if x < today]
-        prev = prev_list[-1] if prev_list else None
-        if prev is None:
-            return
-        snap = ds.spot_quote_map()
-        if not snap:
-            print("[scheduler] 早盘快评: 行情快照不可用")
-            return
-        now_hm = datetime.now().strftime("%H:%M")
-        lines = [f"集合竞价快评 {now_hm}（数据=开盘价口径）"]
-        # ① 竞价版点火读数：昨日涨停池今日开盘涨幅中位数
-        try:
-            pool = ds.limit_up_pool_detail(prev.replace("-", ""), ttl=300)
-            gaps = []
-            for p in pool or []:
-                q = snap.get(p.get("code", ""))
-                if q and q.get("change_pct") is not None:
-                    gaps.append(float(q["change_pct"]))
-            if len(gaps) >= 3:
-                med = float(sorted(gaps)[len(gaps) // 2])
-                hi = sum(1 for g in gaps if g >= 3)
-                lo = sum(1 for g in gaps if g <= -5)
-                strength = "开盘偏强，点火概率高" if med >= 1.5 else ("中性" if med >= -1 else "开盘偏弱，警惕退潮")
-                lines.append(f"① 竞价点火读数：昨日涨停 {len(gaps)} 只开盘溢价中位 {med:+.2f}%"
-                             f"（高开≥3% {hi} 只 / 低开≤-5% {lo} 只）→ {strength}")
-            else:
-                lines.append("① 竞价点火读数：样本不足")
-        except Exception as _e:  # noqa: BLE001
-            lines.append(f"① 竞价点火读数暂不可用（{str(_e)[:40]}）")
-        # ② 候选高开排行（反包候选 + 鬼手抄底5日内）
-        r = patternwatch.war_map(top_n=0)
-        ghost_rows = []
-        try:
-            lx = tdxwatch.latest_signals(5)
-            nm_map = ds.stock_code_names()
-            for c, v in (lx.get("signals") or {}).items():
-                hit = next((x for x in v if x.get("signal") == "鬼手抄底"), None)
-                if hit:
-                    ghost_rows.append({"code": c, "name": nm_map.get(c, c), "days_ago": hit.get("days_ago", 0)})
-        except Exception:  # noqa: BLE001
-            pass
-        cand_rows = []
-        for c in r.get("candidates", []):
-            q = snap.get(c["code"]) or {}
-            if q.get("change_pct") is None:
-                continue
-            cand_rows.append({**c, "gap": float(q["change_pct"]), "now_price": q.get("price")})
-        cand_by_code = {x["code"]: x for x in cand_rows}
-        for g in ghost_rows:
-            base = cand_by_code.get(g["code"])
-            q = snap.get(g["code"]) or {}
-            if q.get("change_pct") is None:
-                continue
-            if base is None:
-                base = {"code": g["code"], "name": g["name"], "industry": "--",
-                        "life_line": 0, "wash_date": "", "prev_close": q.get("price")}
-            cand_rows.append({**base, "gap": float(q["change_pct"]),
-                              "now_price": q.get("price"), "ghost": True,
-                              "days_ago": g["days_ago"]})
-        # 分层：承接区(高开2~6%) / 追高危险(≥7%) / 平开观察(0~2%) / 弱势(<0)
-        zone_hot, zone_good, zone_flat, zone_weak = [], [], [], []
-        for x in cand_rows:
-            g = x["gap"]
-            if g >= 7: zone_hot.append(x)
-            elif g >= 2: zone_good.append(x)
-            elif g >= 0: zone_flat.append(x)
-            else: zone_weak.append(x)
-        zone_good.sort(key=lambda x: -x["gap"]); zone_hot.sort(key=lambda x: -x["gap"])
-        zone_flat.sort(key=lambda x: -x["gap"]); zone_weak.sort(key=lambda x: x["gap"])
-        lines.append(f"② 候选高开排行：承接区(高开2~6%) {len(zone_good)} 只｜追高危险(≥7%) {len(zone_hot)} 只｜"
-                     f"平开 {len(zone_flat)} 只｜弱势低开 {len(zone_weak)} 只")
-        # ③ 激进版组合（承接区内选，行业分散，快照现价折算手数）
-        cap_amt = float(getattr(cfg2, "available_capital", 0) or 0)
-        alloc = None
-        if cap_amt > 0 and zone_good:
-            try:
-                from . import market_scan as _ms
-                pseudo = [{"code": x["code"], "name": x["name"], "price": x["now_price"] or x["gap"],
-                           "stage": "trigger", "confidence": "normal",
-                           "confidence_label": "激进参考", "profit_pos": None,
-                           "rev_yoy": None, "strength": x["gap"],
-                           "industry": x.get("industry", "--")} for x in zone_good[:12]]
-                alloc = _ms.recommend_allocation(
-                    pseudo, cap_amt,
-                    max_count=int(getattr(cfg2, "alloc_max_count", 0) or 0),
-                    commission_rate=float(getattr(cfg2, "commission_rate", 0.00025) or 0.00025),
-                    commission_min=float(getattr(cfg2, "commission_min", 5.0) or 0))
-            except Exception:  # noqa: BLE001
-                alloc = None
-        rows = []
-        for label, items in (("承接区", zone_good), ("追高危险", zone_hot),
-                             ("平开观察", zone_flat), ("弱势低开", zone_weak)):
-            for x in items[:8]:
-                rows.append({"strategy": "反包候选", "stage": "watch",
-                             "stage_label": label, "code": x["code"], "name": x["name"],
-                             "price": x.get("now_price") or "", "change_pct": x["gap"],
-                             "reasons": [f"生命线{x.get('life_line', 0) or '--'}",
-                                         f"{'鬼手抄底·%d日前' % x['days_ago'] if x.get('ghost') else '洗盘日' + str(x.get('wash_date', ''))[5:]}"]})
-        if alloc and alloc.get("alloc"):
-            lines.append("③ 激进版组合（承接区候选，现价折算手数；⚠️信号未确认，尾盘推送为准）：")
-            for a in alloc["alloc"]:
-                conf = a.get("confidence_label") or ""
-                lines.append(f"- ★ {a['name']}({a['code']}) 开盘价{a['price']}"
-                             f"｜{a['lots']}手={a['shares']}股≈{a['amount']:g}元"
-                             + (f"｜{conf}" if conf else ""))
-            lines.append(f"合计投入约 {alloc['invested']:g} 元，留存 {alloc['residual']:g} 元，"
-                         f"双边佣金约 {alloc['fee_est']:g} 元。生命线跌破即放弃。")
-        elif cap_amt > 0:
-            lines.append(f"③ 可用 {cap_amt:g} 元：承接区内无可组合候选（高开过度或弱势），激进组合今日不给出。")
-        title = f"【早盘快评·集合竞价】{now_hm} 开盘点火读数 + 候选高开排行"
-        body = "\n".join(lines)
-        notifications.add(title, body, rows, kind="pattern")
-        if cfg2.notification:
-            notifier.broadcast(cfg2.notification, title, body, rows)
-        print(f"[scheduler] 早盘快评已发送: 承接区{len(zone_good)} 追高{len(zone_hot)} 弱势{len(zone_weak)}")
+        from . import auctionbuy
+        auctionbuy.check("review")
     except Exception as exc:  # noqa: BLE001
-        print(f"[scheduler] 早盘快评失败: {exc}")
-
-
+        print(f"[scheduler] 竞价复核失败: {exc}")
 
 
 def _lunch_review_job() -> None:
@@ -605,78 +509,49 @@ def _lanban_evening_job() -> None:
 
 
 def _lanban_auction_job() -> None:
-    """烂板接力·竞价提醒（9:24）：集合竞价撮合期间发送候选竞价分层，供 9:25 前竞价买入。"""
+    """撮合前统一竞价候选，包含烂板接力。"""
     try:
-        if ds.market_status()["status"] not in ("trading",):
-            return
-        cfg2 = load_config()
-        now_hm = datetime.now().strftime("%H:%M")
-        r = lanban.candidates()
-        cands = r.get("candidates", [])
-        if not cands:
-            return
-        codes = [c["code"] for c in cands]
-        snap = ds.spot_quote_map(codes) or {}
-        if not snap:
-            print("[scheduler] 烂板接力竞价: 行情不可用")
-            return
-        zones: dict[str, list[dict[str, Any]]] = {
-            "秒板区(高开≥7%)": [], "强承接区(5~7%)": [], "鸡肋区(2~5%)": [],
-            "弱势区(0~2%)": [], "低开剔除(<0)": []}
-        rows = []
-        for c in cands:
-            q = snap.get(c["code"]) or {}
-            pct = q.get("change_pct")
-            if pct is None:
-                continue
-            g = float(pct)
-            limit_px = float(c["limit_px"])
-            price = float(q.get("price") or 0)
-            if g >= 7:
-                zone = "秒板区(高开≥7%)"
-            elif g >= 5:
-                zone = "强承接区(5~7%)"
-            elif g >= 2:
-                zone = "鸡肋区(2~5%)"
-            elif g >= 0:
-                zone = "弱势区(0~2%)"
-            else:
-                zone = "低开剔除(<0)"
-            grade, _ = lanban.seal_note(c)
-            zones[zone].append({**c, "gap": round(g, 2), "price": round(price, 2), "grade": grade})
-            rows.append({"strategy": "烂板接力", "stage": "watch",
-                         "stage_label": zone.split("(")[0], "code": c["code"], "name": c["name"],
-                         "price": round(price, 2), "change_pct": round(g, 2),
-                         "reasons": [f"确认价{limit_px}（今日触及=封板接力）",
-                                     f"竞价{g:+.2f}%", f"封板确定性{grade}"]})
-        lines = [f"竞价撮合读数 {now_hm}（竞价价格，供 9:25 前下单参考）："]
-        order = ["秒板区(高开≥7%)", "强承接区(5~7%)", "鸡肋区(2~5%)", "弱势区(0~2%)", "低开剔除(<0)"]
-        exp = {"秒板区(高开≥7%)": "炸板率 26%（二进三）/34%（一进二），打板期望 +0.8%/+0.2%——最强但常买不到，"
-                              "只在炸板回封时接",
-               "强承接区(5~7%)": "炸板率 42~52%，打板期望 -1.8~-3.0%——缩量锁仓板可放宽，其余不碰",
-               "鸡肋区(2~5%)": "炸板率 44~55%，打板期望 -1.7~-3.5%——能买到但期望为负，本报告最该回避的区间",
-               "弱势区(0~2%)": "晋级率仅 8~18%，不接力",
-               "低开剔除(<0)": "晋级率 4~10%，隔夜资金不认可，直接剔除"}
-        for z in order:
-            items = sorted(zones[z], key=lambda x: -x["gap"])
-            if not items:
-                continue
-            lines.append(f"【{z}】{len(items)} 只（{exp[z]}）：")
-            for x in items[:10]:
-                lines.append(f"- {x['name']}({x['code']}) 竞价{x['price']} {x['gap']:+.2f}%"
-                             f"｜确认价{x['limit_px']}｜{x['streak']}进{x['streak']+1}"
-                             f"｜封板确定性【{x['grade']}】")
-        lines.append("\n纪律（5 年打板回测）：只在「高开≥5% 且缩量锁仓」或「高开≥7% 炸板回封」两种情形下出手；"
-                     "2~7% 不追（负期望）；低开不接力；下午板不打；封不住次日离场。回封确认后仍以 45 秒快车道守。")
-        title = (f"【烂板接力·竞价提醒】{now_hm} 秒板区 {len(zones['秒板区(高开≥7%)'])} / "
-                 f"强承接 {len(zones['强承接区(5~7%)'])} 只")
-        body = "\n".join(lines)
-        notifications.add(title, body, rows, kind="pattern")
-        if cfg2.notification:
-            notifier.broadcast(cfg2.notification, title, body, rows)
-        print(f"[scheduler] 烂板接力竞价提醒已发送")
+        from . import auctionbuy
+        auctionbuy.check("preview")
     except Exception as exc:  # noqa: BLE001
-        print(f"[scheduler] 烂板接力竞价提醒失败: {exc}")
+        print(f"[scheduler] 竞价提前提醒失败: {exc}")
+
+
+def _auction_buy_prepare_job() -> None:
+    try:
+        from . import auctionbuy
+        auctionbuy.prepare()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 竞价候选预计算失败: {exc}")
+
+
+def _schedule_auction_buy(cfg) -> None:
+    # start与refresh共用，避免新增/关闭配置后任务表不一致。
+    for jid in ("auction_buy_prepare", "early_review", "lanban_auction",
+                "auction_buy_prepare_retry", "early_review_retry", "lanban_auction_retry"):
+        if _scheduler.get_job(jid):
+            _scheduler.remove_job(jid)
+    if not cfg.scan.auction_buy_enabled:
+        return
+    jobs = [("auction_buy_prepare", _auction_buy_prepare_job, "09:18", "09:19"),
+            ("lanban_auction", _lanban_auction_job, cfg.scan.lanban_auction_time, "09:24"),
+            ("early_review", _early_review_job, cfg.scan.early_review_time, "09:28")]
+    for jid, fn, configured, retry in jobs:
+        lo, hi, fallback = (("09:20", "09:25", "09:23") if jid == "lanban_auction"
+                            else ("09:25", "09:30", "09:26"))
+        if jid != "auction_buy_prepare" and not lo <= configured < hi:
+            configured = fallback
+        first = datetime.strptime(configured, "%H:%M")
+        times = {first.strftime("%H:%M")}
+        if retry > first.strftime("%H:%M"):
+            times.add(retry)
+        for i, hm in enumerate(sorted(times)):
+            h, m = map(int, hm.split(":"))
+            _scheduler.add_job(
+                fn, trigger=CronTrigger(day_of_week="mon-fri", hour=h, minute=m, timezone="Asia/Shanghai"),
+                id=jid if i == 0 else f"{jid}_retry", replace_existing=True,
+                max_instances=1, coalesce=True, misfire_grace_time=15,
+            )
 
 
 def _war_map_job() -> None:
@@ -788,7 +663,7 @@ def _signal_eval_job() -> None:
         if not scanstore.claim_once(f"signal_eval_{tdate}"):
             print("[scheduler] 信号结果回填已有进程执行（防重跳过）")
             return
-        bars = rp._load_bars()
+        bars = dict(replay._load_bars())
         try:
             # ETF 信号的 bars 在 etf_cache（代码前缀与个股不冲突，合并覆盖两类信号）
             for c, df in etfwatch._load_bars().items():
@@ -857,6 +732,8 @@ def _duanban_refresh_job() -> None:
 def _duanban_auction_job() -> None:
     """断板弱转强（9:27 竞价）：昨日断板票竞价高开分层（秒板档/主档/观察）。"""
     try:
+        if load_config().scan.auction_buy_enabled:
+            return  # 已合并进提前提醒与撮合复核，避免重复旧口径邮件。
         from . import duanbanwatch
         r = duanbanwatch.auction_check()
         if r.get("alerts"):
@@ -944,6 +821,7 @@ def _etf_scan_job() -> None:
         if not scanstore.claim_once(f"etf_scan_{tdate}"):
             print("[scheduler] ETF扫描已有进程执行（防重跳过）")
             return
+        etfwatch._flush_intraday_buffer(load_config(), force=True)
         r = etfwatch.scan()
         print(f"[scheduler] ETF扫描: 信号 {len(r.get('signals', []))} 条")
     except Exception as exc:  # noqa: BLE001
@@ -1360,7 +1238,7 @@ def start() -> dict[str, Any]:
     with _lock:
         if _scheduler is not None and _scheduler.running:
             return {"success": True, "message": "定时推送已在运行", "times": _times()}
-        _scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
+        _scheduler = _TradingDayScheduler(timezone="Asia/Shanghai")
         push_times = _push_times_cfg()
         for idx, (hour, minute) in enumerate(push_times):
             t = f"{hour}:{minute}"
@@ -1532,6 +1410,12 @@ def start() -> dict[str, Any]:
                                         timezone="Asia/Shanghai"),
                 id="pattern_fast", max_instances=1, coalesce=True,
             )
+        if cfg.scan.intraday_wzq_enabled:
+            _scheduler.add_job(
+                _intraday_wzq_job,
+                trigger=IntervalTrigger(seconds=45, timezone="Asia/Shanghai"),
+                id="intraday_wzq", max_instances=1, coalesce=True,
+            )
         wm_h, wm_m = cfg.scan.war_map_time.split(":")
         _scheduler.add_job(
             _war_map_job,
@@ -1551,23 +1435,12 @@ def start() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(tx_h), minute=int(tx_m), timezone="Asia/Shanghai"),
                 id="tdx_watch", max_instances=1, coalesce=True,
             )
-        er_h, er_m = cfg.scan.early_review_time.split(":")
-        _scheduler.add_job(
-            _early_review_job,
-            trigger=CronTrigger(hour=int(er_h), minute=int(er_m), timezone="Asia/Shanghai"),
-            id="early_review", max_instances=1, coalesce=True,
-        )
+        _schedule_auction_buy(cfg)
         lb_e_h, lb_e_m = cfg.scan.lanban_evening_time.split(":")
         _scheduler.add_job(
             _lanban_evening_job,
             trigger=CronTrigger(hour=int(lb_e_h), minute=int(lb_e_m), timezone="Asia/Shanghai"),
             id="lanban_evening", max_instances=1, coalesce=True,
-        )
-        lb_a_h, lb_a_m = cfg.scan.lanban_auction_time.split(":")
-        _scheduler.add_job(
-            _lanban_auction_job,
-            trigger=CronTrigger(hour=int(lb_a_h), minute=int(lb_a_m), timezone="Asia/Shanghai"),
-            id="lanban_auction", max_instances=1, coalesce=True,
         )
         if cfg.scan.oversold_alert_enabled:
             for _t in cfg.scan.oversold_times:
@@ -1802,6 +1675,14 @@ def refresh() -> dict[str, Any]:
                                         timezone="Asia/Shanghai"),
                 id="pattern_fast", max_instances=1, coalesce=True,
             )
+        if _scheduler.get_job("intraday_wzq"):
+            _scheduler.remove_job("intraday_wzq")
+        if cfg.scan.intraday_wzq_enabled:
+            _scheduler.add_job(
+                _intraday_wzq_job,
+                trigger=IntervalTrigger(seconds=45, timezone="Asia/Shanghai"),
+                id="intraday_wzq", max_instances=1, coalesce=True,
+            )
         if _scheduler.get_job("war_map"):
             _scheduler.remove_job("war_map")
         wm_h, wm_m = cfg.scan.war_map_time.split(":")
@@ -1827,14 +1708,7 @@ def refresh() -> dict[str, Any]:
                 trigger=CronTrigger(hour=int(tx_h), minute=int(tx_m), timezone="Asia/Shanghai"),
                 id="tdx_watch", max_instances=1, coalesce=True,
             )
-        if _scheduler.get_job("early_review"):
-            _scheduler.remove_job("early_review")
-        er_h, er_m = cfg.scan.early_review_time.split(":")
-        _scheduler.add_job(
-            _early_review_job,
-            trigger=CronTrigger(hour=int(er_h), minute=int(er_m), timezone="Asia/Shanghai"),
-            id="early_review", max_instances=1, coalesce=True,
-        )
+        _schedule_auction_buy(cfg)
         if _scheduler.get_job("lanban_evening"):
             _scheduler.remove_job("lanban_evening")
         lb_e_h, lb_e_m = cfg.scan.lanban_evening_time.split(":")
@@ -1842,14 +1716,6 @@ def refresh() -> dict[str, Any]:
             _lanban_evening_job,
             trigger=CronTrigger(hour=int(lb_e_h), minute=int(lb_e_m), timezone="Asia/Shanghai"),
             id="lanban_evening", max_instances=1, coalesce=True,
-        )
-        if _scheduler.get_job("lanban_auction"):
-            _scheduler.remove_job("lanban_auction")
-        lb_a_h, lb_a_m = cfg.scan.lanban_auction_time.split(":")
-        _scheduler.add_job(
-            _lanban_auction_job,
-            trigger=CronTrigger(hour=int(lb_a_h), minute=int(lb_a_m), timezone="Asia/Shanghai"),
-            id="lanban_auction", max_instances=1, coalesce=True,
         )
         for _jid in list(_scheduler.get_jobs()):
             if _jid.id.startswith("oversold_"):

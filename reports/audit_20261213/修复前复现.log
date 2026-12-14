@@ -1,0 +1,116 @@
+FEFFFFFFEFF
+======================================================================
+ERROR: test_fast_lanban_constructs_signal_and_failed_notice_can_retry (__main__.SystemRegression.test_fast_lanban_constructs_signal_and_failed_notice_can_retry)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 166, in test_fast_lanban_constructs_signal_and_failed_notice_can_retry
+    pw.poll_fast()
+    ~~~~~~~~~~~~^^
+  File "/Users/xxwei/myspace/gupiao/backend/app/patternwatch.py", line 213, in poll_fast
+    new.append({"code": code, "name": nm, "pattern": f"烂板接力·{tag}封板",
+                                      ^^
+NameError: name 'nm' is not defined. Did you mean: 'np'?
+
+======================================================================
+ERROR: test_replay_empty_cache_returns_structured_error (__main__.SystemRegression.test_replay_empty_cache_returns_structured_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 147, in test_replay_empty_cache_returns_structured_error
+    self.assertFalse(rp.replay("2026-12-11")["success"])
+                     ~~~~~~~~~^^^^^^^^^^^^^^
+  File "/Users/xxwei/myspace/gupiao/backend/app/replay.py", line 243, in replay
+    return {"success": False, "error": f"{date} 不是缓存覆盖的交易日（可用范围 {dates[0]} ~ {dates[-1]}）"}
+                                                                                ~~~~~^^^
+IndexError: list index out of range
+
+======================================================================
+FAIL: test_compact_signal_date_resolves_and_partial_t1_is_visible (__main__.SystemRegression.test_compact_signal_date_resolves_and_partial_t1_is_visible)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 91, in test_compact_signal_date_resolves_and_partial_t1_is_visible
+    self.assertEqual(item["tdate"], "2026-12-11")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '20261211' != '2026-12-11'
+- 20261211
++ 2026-12-11
+?     +  +
+
+
+======================================================================
+FAIL: test_legacy_no_data_record_recovers_without_duplicate (__main__.SystemRegression.test_legacy_no_data_record_recovers_without_duplicate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 106, in test_legacy_no_data_record_recovers_without_duplicate
+    self.assertEqual(len(result), 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: 2 != 1
+
+======================================================================
+FAIL: test_live_gates_use_last_date_before_session (__main__.SystemRegression.test_live_gates_use_last_date_before_session) (kind='bomb', calendar=['2026-12-10'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 66, in test_live_gates_use_last_date_before_session
+    self.assertTrue(result.get("paused_by_ignition"))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not true
+
+======================================================================
+FAIL: test_live_gates_use_last_date_before_session (__main__.SystemRegression.test_live_gates_use_last_date_before_session) (kind='bomb', calendar=['2026-12-10', '2026-12-11'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 66, in test_live_gates_use_last_date_before_session
+    self.assertTrue(result.get("paused_by_ignition"))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not true
+
+======================================================================
+FAIL: test_live_gates_use_last_date_before_session (__main__.SystemRegression.test_live_gates_use_last_date_before_session) (kind='momentum', calendar=['2026-12-10'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 66, in test_live_gates_use_last_date_before_session
+    self.assertTrue(result.get("paused_by_ignition"))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not true
+
+======================================================================
+FAIL: test_live_gates_use_last_date_before_session (__main__.SystemRegression.test_live_gates_use_last_date_before_session) (kind='momentum', calendar=['2026-12-10', '2026-12-11'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 66, in test_live_gates_use_last_date_before_session
+    self.assertTrue(result.get("paused_by_ignition"))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None is not true
+
+======================================================================
+FAIL: test_replay_does_not_replace_live_history_reader (__main__.SystemRegression.test_replay_does_not_replace_live_history_reader)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 142, in test_replay_does_not_replace_live_history_reader
+    self.assertTrue(all(seen))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_scheduled_signal_eval_uses_copy_of_stock_bars (__main__.SystemRegression.test_scheduled_signal_eval_uses_copy_of_stock_bars)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 79, in test_scheduled_signal_eval_uses_copy_of_stock_bars
+    resolve.assert_called_once()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/unittest/mock.py", line 958, in assert_called_once
+    raise AssertionError(msg)
+AssertionError: Expected 'resolve_pending' to have been called once. Called 0 times.
+
+======================================================================
+FAIL: test_sell_history_excludes_current_bar_after_close_too (__main__.SystemRegression.test_sell_history_excludes_current_bar_after_close_too)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_system.py", line 114, in test_sell_history_excludes_current_bar_after_close_too
+    self.assertEqual(len(sw._completed_history("600001")), len(df)-1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 80 != 79
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.040s
+
+FAILED (failures=9, errors=2)

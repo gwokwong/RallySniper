@@ -1,0 +1,11 @@
+scheduled_signal_resolve "[scheduler] 信号结果回填失败: name 'rp' is not defined"
+fast_lanban_trigger {"error": "NameError", "message": "name 'nm' is not defined", "dedup_already_consumed": true}
+single_alert_buffer {"first_alerts": 1, "second_alerts": 0, "emitted_after_20min": 0, "still_buffered": 1}
+l1_today_in_stock_cache_False [{"code": "588000", "name": "测试ETF", "direction": "up", "kind": "买入预警", "price": 10.2, "line": 10.0, "note": "盘中触及突破位10.000；若收盘确认（≥上轨）次日执行买入"}]
+l1_today_in_stock_cache_True [{"code": "588000", "name": "测试ETF", "direction": "up", "kind": "🚀追入窗口", "price": 10.2, "line": 10.0, "note": "L1放量新高次日高开+2.0%（≥1%）——回测该层 T+1 +2.21%/85.2%、T+5 +8.5%；T+1当日买次日起可卖，破L1收盘10.000离场"}, {"code": "588000", "name": "测试ETF", "direction": "up", "kind": "买入预警", "price": 10.2, "line": 10.0, "note": "盘中触及突破位10.000；若收盘确认（≥上轨）次日执行买入"}]
+expired_lowbuy_watch {"success": true, "alerts": [{"code": "600001", "name": "测试", "kind": "低吸机会", "price": 10.1, "zone": "10~10.3", "stop": 9, "note": "回落进低吸区[区间内]：区间 10~10.3（昨收~+3%），止损 9；限价单分批、试错仓 1/4"}], "checked": 1}
+lowbuy_anchor [{"code": "600001", "name": "测试", "zone_lo": 10.0, "zone_hi": 10.3, "stop": 10.5, "signal": null, "sig_day": "20261210"}]
+replay_global_reader {"replay_active": true, "unrelated_code_got_replay_history": true, "history_rows": 66}
+replay_worker_errors []
+frontend_missing_features {"/api/duanban": true, "/api/tailpick": true}
+All asserted reproductions observed.

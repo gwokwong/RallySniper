@@ -1,0 +1,379 @@
+{
+  "tailpick": {
+    "original_x100": {
+      "0-2%": {
+        "next_open": {
+          "n": 27190,
+          "mean": -0.389,
+          "median": -0.1181,
+          "win": 30.35
+        },
+        "next_close": {
+          "n": 27190,
+          "mean": -0.2229,
+          "median": -0.1866,
+          "win": 44.26
+        },
+        "next5_close": {
+          "n": 27190,
+          "mean": -0.6028,
+          "median": -0.6466,
+          "win": 43.18
+        },
+        "actual_change_pct": {
+          "n": 27190,
+          "mean": 0.0009,
+          "median": 0.0,
+          "win": 6.7
+        }
+      },
+      "2-3%": {
+        "next_open": {
+          "n": 1781,
+          "mean": -0.1573,
+          "median": -0.1171,
+          "win": 37.11
+        },
+        "next_close": {
+          "n": 1781,
+          "mean": -0.111,
+          "median": -0.4446,
+          "win": 43.74
+        },
+        "next5_close": {
+          "n": 1781,
+          "mean": 0.0166,
+          "median": -0.8949,
+          "win": 44.36
+        },
+        "actual_change_pct": {
+          "n": 1781,
+          "mean": 0.0251,
+          "median": 0.0251,
+          "win": 100.0
+        }
+      },
+      "3-5%": {
+        "next_open": {
+          "n": 4519,
+          "mean": -0.1431,
+          "median": -0.0938,
+          "win": 37.69
+        },
+        "next_close": {
+          "n": 4519,
+          "mean": -0.0236,
+          "median": -0.2119,
+          "win": 45.94
+        },
+        "next5_close": {
+          "n": 4519,
+          "mean": -0.0381,
+          "median": -0.7059,
+          "win": 44.55
+        },
+        "actual_change_pct": {
+          "n": 4519,
+          "mean": 0.0403,
+          "median": 0.0405,
+          "win": 100.0
+        }
+      },
+      "5-7%": {
+        "next_open": {
+          "n": 5346,
+          "mean": -0.1709,
+          "median": -0.1077,
+          "win": 37.04
+        },
+        "next_close": {
+          "n": 5346,
+          "mean": -0.0934,
+          "median": -0.2918,
+          "win": 45.36
+        },
+        "next5_close": {
+          "n": 5346,
+          "mean": -0.0881,
+          "median": -0.7293,
+          "win": 44.35
+        },
+        "actual_change_pct": {
+          "n": 5346,
+          "mean": 0.0601,
+          "median": 0.0602,
+          "win": 100.0
+        }
+      },
+      "7-9.5%": {
+        "next_open": {
+          "n": 7305,
+          "mean": -0.2008,
+          "median": -0.1286,
+          "win": 35.65
+        },
+        "next_close": {
+          "n": 7305,
+          "mean": -0.0876,
+          "median": -0.266,
+          "win": 45.33
+        },
+        "next5_close": {
+          "n": 7305,
+          "mean": -0.2288,
+          "median": -0.7092,
+          "win": 44.7
+        },
+        "actual_change_pct": {
+          "n": 7305,
+          "mean": 0.0826,
+          "median": 0.0825,
+          "win": 100.0
+        }
+      },
+      "9.5-11%": {
+        "next_open": {
+          "n": 4350,
+          "mean": -0.2248,
+          "median": -0.1462,
+          "win": 34.16
+        },
+        "next_close": {
+          "n": 4350,
+          "mean": -0.0972,
+          "median": -0.2867,
+          "win": 45.26
+        },
+        "next5_close": {
+          "n": 4350,
+          "mean": -0.0768,
+          "median": -0.7015,
+          "win": 44.71
+        },
+        "actual_change_pct": {
+          "n": 4350,
+          "mean": 0.1025,
+          "median": 0.1025,
+          "win": 100.0
+        }
+      },
+      "涨停/近涨停": {
+        "next_open": {
+          "n": 83920,
+          "mean": 1.1486,
+          "median": 0.1422,
+          "win": 52.43
+        }
+      }
+    },
+    "native_percent": {
+      "0-2%": {
+        "next_open": {
+          "n": 536361,
+          "mean": -0.24,
+          "median": -0.1677,
+          "win": 33.6
+        },
+        "next_close": {
+          "n": 536361,
+          "mean": -0.1315,
+          "median": -0.3241,
+          "win": 44.0
+        },
+        "next5_close": {
+          "n": 536361,
+          "mean": -0.2598,
+          "median": -0.7765,
+          "win": 43.82
+        },
+        "actual_change_pct": {
+          "n": 536361,
+          "mean": 0.8765,
+          "median": 0.8282,
+          "win": 95.27
+        }
+      },
+      "2-3%": {
+        "next_open": {
+          "n": 147750,
+          "mean": -0.3137,
+          "median": -0.2564,
+          "win": 33.14
+        },
+        "next_close": {
+          "n": 147750,
+          "mean": -0.1506,
+          "median": -0.4538,
+          "win": 42.89
+        },
+        "next5_close": {
+          "n": 147750,
+          "mean": -0.299,
+          "median": -0.9859,
+          "win": 43.38
+        },
+        "actual_change_pct": {
+          "n": 147750,
+          "mean": 2.4615,
+          "median": 2.4428,
+          "win": 100.0
+        }
+      },
+      "3-5%": {
+        "next_open": {
+          "n": 158875,
+          "mean": -0.3931,
+          "median": -0.3263,
+          "win": 32.9
+        },
+        "next_close": {
+          "n": 158875,
+          "mean": -0.2054,
+          "median": -0.5706,
+          "win": 42.21
+        },
+        "next5_close": {
+          "n": 158875,
+          "mean": -0.3751,
+          "median": -1.1646,
+          "win": 42.92
+        },
+        "actual_change_pct": {
+          "n": 158875,
+          "mean": 3.855,
+          "median": 3.7922,
+          "win": 100.0
+        }
+      },
+      "5-7%": {
+        "next_open": {
+          "n": 70171,
+          "mean": -0.4872,
+          "median": -0.4474,
+          "win": 32.31
+        },
+        "next_close": {
+          "n": 70171,
+          "mean": -0.2649,
+          "median": -0.6363,
+          "win": 42.66
+        },
+        "next5_close": {
+          "n": 70171,
+          "mean": -0.5625,
+          "median": -1.4477,
+          "win": 42.08
+        },
+        "actual_change_pct": {
+          "n": 70171,
+          "mean": 5.8654,
+          "median": 5.8092,
+          "win": 100.0
+        }
+      },
+      "7-9.5%": {
+        "next_open": {
+          "n": 31449,
+          "mean": -0.1733,
+          "median": -0.533,
+          "win": 33.32
+        },
+        "next_close": {
+          "n": 31449,
+          "mean": -0.1268,
+          "median": -0.6349,
+          "win": 43.88
+        },
+        "next5_close": {
+          "n": 31449,
+          "mean": -0.8303,
+          "median": -1.8881,
+          "win": 41.24
+        },
+        "actual_change_pct": {
+          "n": 31449,
+          "mean": 7.9508,
+          "median": 7.8341,
+          "win": 100.0
+        }
+      },
+      "9.5-11%": {
+        "next_open": {
+          "n": 3531,
+          "mean": 0.0538,
+          "median": -0.6711,
+          "win": 34.1
+        },
+        "next_close": {
+          "n": 3531,
+          "mean": -0.0341,
+          "median": -0.5195,
+          "win": 46.19
+        },
+        "next5_close": {
+          "n": 3531,
+          "mean": -0.8627,
+          "median": -2.131,
+          "win": 41.69
+        },
+        "actual_change_pct": {
+          "n": 3531,
+          "mean": 9.9732,
+          "median": 9.8974,
+          "win": 100.0
+        }
+      },
+      "涨停/近涨停": {
+        "next_open": {
+          "n": 56885,
+          "mean": 1.7558,
+          "median": 1.0802,
+          "win": 62.13
+        }
+      }
+    }
+  },
+  "leader": {
+    "original_x100": {
+      "全部对照": {
+        "n": 42852,
+        "mean": -0.1777,
+        "median": -0.0855,
+        "win": 33.69
+      },
+      "昨日连板>=2": {
+        "n": 171,
+        "mean": -1.8293,
+        "median": -0.6462,
+        "win": 25.73
+      },
+      "成交额>=10亿": {
+        "n": 5608,
+        "mean": -0.2515,
+        "median": -0.1391,
+        "win": 35.82
+      }
+    },
+    "native_percent": {
+      "全部对照": {
+        "n": 900547,
+        "mean": -0.286,
+        "median": -0.2165,
+        "win": 33.44
+      },
+      "昨日连板>=2": {
+        "n": 3575,
+        "mean": -2.3692,
+        "median": -2.0192,
+        "win": 23.52
+      },
+      "成交额>=10亿": {
+        "n": 168890,
+        "mean": -0.4035,
+        "median": -0.2941,
+        "win": 34.91
+      }
+    }
+  },
+  "note": "Close-fill event study only, no fees, slippage or capital constraint; no new trading recommendation."
+}

@@ -3,6 +3,7 @@ import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Bell, Timer, Plus } from '@element-plus/icons-vue'
 import { monitorApi, type MarketSignal } from '@/api/monitor'
+import IntradayWzq from './IntradayWzq.vue'
 
 defineOptions({ name: 'MarketOpportunity' })
 
@@ -152,6 +153,7 @@ onMounted(loadData)
 
 <template>
   <div class="p-4">
+    <IntradayWzq />
     <!-- 顶部说明 -->
     <ElCard shadow="never" class="mb-4">
       <div class="flex items-center justify-between flex-wrap gap-3">

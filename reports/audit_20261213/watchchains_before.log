@@ -1,0 +1,162 @@
+FFFFF.FFF.FEFEF
+======================================================================
+ERROR: test_pattern_fetches_explicit_codes_and_produces_signal (__main__.WatchChains.test_pattern_fetches_explicit_codes_and_produces_signal)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 148, in test_pattern_fetches_explicit_codes_and_produces_signal
+    self.assertEqual(self.spot.call_args.args[0], ["600001"])
+                     ~~~~~~~~~~~~~~~~~~~~~~~~^^^
+IndexError: tuple index out of range
+
+======================================================================
+ERROR: test_same_day_rebuild_preserves_invalid_and_delivery (__main__.WatchChains.test_same_day_rebuild_preserves_invalid_and_delivery)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 143, in test_same_day_rebuild_preserves_invalid_and_delivery
+    self.assertTrue(tp._load_watch()["items"][0]["invalid"])
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+KeyError: 'invalid'
+
+======================================================================
+FAIL: test_broken_watch_never_becomes_buy_again (__main__.WatchChains.test_broken_watch_never_becomes_buy_again)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 113, in test_broken_watch_never_becomes_buy_again
+    self.assertEqual(tp.watch_check()["alerts"], [])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: [{'code': '600001', 'name': '测试', 'kind': [121 chars]/4'}] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+{'code': '600001', 'name': '测试', 'kind': '低吸机会', 'price': 11.1, 'zone': '11.0~11.33', 'stop': 10.5, 'note': '回落进低吸区[区间内]：区间 11.0~11.33（昨收~+3%），止损 10.5；限价单分批、试错仓 1/4'}
+
++ []
+- [{'code': '600001',
+-   'kind': '低吸机会',
+-   'name': '测试',
+-   'note': '回落进低吸区[区间内]：区间 11.0~11.33（昨收~+3%），止损 10.5；限价单分批、试错仓 1/4',
+-   'price': 11.1,
+-   'stop': 10.5,
+-   'zone': '11.0~11.33'}]
+
+======================================================================
+FAIL: test_empty_pattern_quotes_preserve_fast_lane_dedup (__main__.WatchChains.test_empty_pattern_quotes_preserve_fast_lane_dedup)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 156, in test_empty_pattern_quotes_preserve_fast_lane_dedup
+    self.assertEqual(pw.state.alerted, {"600001:rev"})
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Items in the second set but not the first:
+'600001:rev'
+
+======================================================================
+FAIL: test_expired_watch_does_not_reactivate (__main__.WatchChains.test_expired_watch_does_not_reactivate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 84, in test_expired_watch_does_not_reactivate
+    self.spot.assert_not_called()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/unittest/mock.py", line 940, in assert_not_called
+    raise AssertionError(msg)
+AssertionError: Expected 'spot_quote_map' to not have been called. Called 1 times.
+Calls: [call(['600001'])].
+
+======================================================================
+FAIL: test_failed_email_only_retries_failed_channel (__main__.WatchChains.test_failed_email_only_retries_failed_channel)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 99, in test_failed_email_only_retries_failed_channel
+    self.assertEqual(self.site.call_count, 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_friday_watch_valid_on_monday_and_restart_dedups (__main__.WatchChains.test_friday_watch_valid_on_monday_and_restart_dedups)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 88, in test_friday_watch_valid_on_monday_and_restart_dedups
+    self.assertEqual(len(tp.watch_check()["alerts"]), 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_intraday_low_below_stop_invalidates_even_after_rebound (__main__.WatchChains.test_intraday_low_below_stop_invalidates_even_after_rebound)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 120, in test_intraday_low_below_stop_invalidates_even_after_rebound
+    self.assertTrue(alerts)
+    ~~~~~~~~~~~~~~~^^^^^^^^
+AssertionError: [] is not true
+
+======================================================================
+FAIL: test_no_email_channel_still_creates_site_notification (__main__.WatchChains.test_no_email_channel_still_creates_site_notification)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 106, in test_no_email_channel_still_creates_site_notification
+    self.site.assert_called_once()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/unittest/mock.py", line 958, in assert_called_once
+    raise AssertionError(msg)
+AssertionError: Expected 'add' to have been called once. Called 0 times.
+
+======================================================================
+FAIL: test_off_switch_stops_direct_checks (__main__.WatchChains.test_off_switch_stops_direct_checks)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 134, in test_off_switch_stops_direct_checks
+    self.spot.assert_not_called()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/unittest/mock.py", line 940, in assert_not_called
+    raise AssertionError(msg)
+AssertionError: Expected 'spot_quote_map' to not have been called. Called 1 times.
+Calls: [call(['600001'])].
+
+======================================================================
+FAIL: test_pattern_failed_site_does_not_consume_dedup (__main__.WatchChains.test_pattern_failed_site_does_not_consume_dedup)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 169, in test_pattern_failed_site_does_not_consume_dedup
+    self.assertNotIn("600001:brk", pw.state.alerted)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: '600001:brk' unexpectedly found in {'600001:brk'}
+
+======================================================================
+FAIL: test_pattern_preparation_ignores_today_in_calendar (__main__.WatchChains.test_pattern_preparation_ignores_today_in_calendar)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 162, in test_pattern_preparation_ignores_today_in_calendar
+    prepare.assert_called_once_with("2026-12-11")
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/unittest/mock.py", line 991, in assert_called_once_with
+    return self.assert_called_with(*args, **kwargs)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/Users/xxwei/.workbuddy/binaries/python/versions/3.13.12/lib/python3.13/unittest/mock.py", line 979, in assert_called_with
+    raise AssertionError(_error_message()) from cause
+AssertionError: expected call not found.
+Expected: _prepare_day('2026-12-11')
+  Actual: _prepare_day('2026-12-14')
+
+======================================================================
+FAIL: test_signal_close_anchors_buy_zone (__main__.WatchChains.test_signal_close_anchors_buy_zone)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/xxwei/myspace/gupiao/backend/tests/test_regression_20261213_watchchains.py", line 70, in test_signal_close_anchors_buy_zone
+    self.assertEqual((item["zone_lo"], item["zone_hi"], item["stop"]), (11., 11.33, 10.5))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (10.0, 10.3, 10.5) != (11.0, 11.33, 10.5)
+
+First differing element 0:
+10.0
+11.0
+
+- (10.0, 10.3, 10.5)
+?   ^     ^
+
++ (11.0, 11.33, 10.5)
+?   ^     ^  +
+
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.027s
+
+FAILED (failures=11, errors=2)

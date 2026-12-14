@@ -1,0 +1,27 @@
+== 1) build_buy_watch 区间口径 ==
+PASS 仅策略命中票参与
+PASS 区间下沿=信号日收盘
+PASS 区间上沿=信号日收盘×1.03
+PASS 止损=信号日最低
+== 3) K线缺失跳过 ==
+PASS K线缺失/过短跳过不抛
+== 4) persist_buy_watch 原子落盘 ==
+PASS 落盘条数=策略票数
+PASS created=生成日
+PASS 无 .tmp 残留
+== 5~10) watch_check 触发矩阵 ==
+PASS 生成日不触发
+PASS 非交易时段不触发
+PASS 进区间推「低吸机会」
+PASS 提醒含区间与止损
+PASS 重复调用去重
+PASS 破位推「低吸·破位放弃」
+PASS 高于区间不提醒
+== 11) 调度任务注册 ==
+PASS start 注册 tailpick_watch
+PASS refresh 注册 tailpick_watch
+PASS start/refresh 任务集合一致
+== 12) 配置开关 ==
+PASS tailpick_watch_enabled 默认 True
+
+共 19 项，失败 0 项

@@ -1,0 +1,102 @@
+
+> rally-sniper@0.0.0 type-check /Users/xxwei/myspace/gupiao/frontend
+> vue-tsc --noEmit
+
+src/components/core/forms/art-form/index.vue(8,8): error TS2322: Type 'T' is not assignable to type 'Record<string, any> | undefined'.
+src/components/core/forms/art-form/index.vue(238,22): error TS2769: No overload matches this call.
+  Overload 1 of 4, '(options: Omit<PropOptions<Record<string, any>, Record<string, any>>, "default"> & (DefineModelOptions<Record<string, any>, Record<string, any>, Record<...>> & ({ ...; } | { ...; }))): ModelRef<...>', gave the following error.
+    Type '{}' is not assignable to type '(props: Data) => Record<string, any>'.
+      Type '{}' provides no match for the signature '(props: Data): Record<string, any>'.
+  Overload 2 of 4, '(options?: DefineModelRuntimeOptions<Record<string, any>, Record<string, any>, Record<string, any>> | undefined): ModelRef<...>', gave the following error.
+    Object literal may only specify known properties, and 'default' does not exist in type 'DefineModelRuntimeOptions<Record<string, any>, Record<string, any>, Record<string, any>>'.
+  Overload 3 of 4, '(name: string, options?: DefineModelRuntimeOptions<Record<string, any>, Record<string, any>, Record<string, any>> | undefined): ModelRef<...>', gave the following error.
+    Argument of type '{ default: {}; }' is not assignable to parameter of type 'string'.
+src/components/core/forms/art-form/index.vue(264,45): error TS2345: Argument of type 'T' is not assignable to parameter of type 'Record<string, any> | undefined'.
+src/components/core/forms/art-form/index.vue(413,49): error TS2345: Argument of type 'T' is not assignable to parameter of type 'Record<string, any> | undefined'.
+src/components/core/forms/art-form/index.vue(480,17): error TS2769: No overload matches this call.
+  Overload 1 of 2, '(o: {}): string[]', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type '{}'.
+  Overload 2 of 2, '(o: object): string[]', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type 'object'.
+src/components/core/forms/art-form/index.vue(481,14): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'unknown'.
+  No index signature with a parameter of type 'string' was found on type 'unknown'.
+src/components/core/forms/art-form/index.vue(483,19): error TS2769: No overload matches this call.
+  Overload 1 of 4, '(target: {}, source: Record<string, any>): Record<string, any>', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type '{}'.
+  Overload 2 of 4, '(target: object, ...sources: any[]): any', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type 'object'.
+src/components/core/forms/art-search-bar/index.vue(8,8): error TS2322: Type 'T' is not assignable to type 'Record<string, any> | undefined'.
+src/components/core/forms/art-search-bar/index.vue(254,22): error TS2769: No overload matches this call.
+  Overload 1 of 4, '(options: Omit<PropOptions<Record<string, any>, Record<string, any>>, "default"> & (DefineModelOptions<Record<string, any>, Record<string, any>, Record<...>> & ({ ...; } | { ...; }))): ModelRef<...>', gave the following error.
+    Type '{}' is not assignable to type '(props: Data) => Record<string, any>'.
+      Type '{}' provides no match for the signature '(props: Data): Record<string, any>'.
+  Overload 2 of 4, '(options?: DefineModelRuntimeOptions<Record<string, any>, Record<string, any>, Record<string, any>> | undefined): ModelRef<...>', gave the following error.
+    Object literal may only specify known properties, and 'default' does not exist in type 'DefineModelRuntimeOptions<Record<string, any>, Record<string, any>, Record<string, any>>'.
+  Overload 3 of 4, '(name: string, options?: DefineModelRuntimeOptions<Record<string, any>, Record<string, any>, Record<string, any>> | undefined): ModelRef<...>', gave the following error.
+    Argument of type '{ default: {}; }' is not assignable to parameter of type 'string'.
+src/components/core/forms/art-search-bar/index.vue(280,45): error TS2345: Argument of type 'T' is not assignable to parameter of type 'Record<string, any> | undefined'.
+src/components/core/forms/art-search-bar/index.vue(331,42): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'unknown'.
+  No index signature with a parameter of type 'string' was found on type 'unknown'.
+src/components/core/forms/art-search-bar/index.vue(337,14): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'unknown'.
+  No index signature with a parameter of type 'string' was found on type 'unknown'.
+src/components/core/forms/art-search-bar/index.vue(341,5): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'unknown'.
+  No index signature with a parameter of type 'string' was found on type 'unknown'.
+src/components/core/forms/art-search-bar/index.vue(409,49): error TS2345: Argument of type 'T' is not assignable to parameter of type 'Record<string, any> | undefined'.
+src/components/core/forms/art-search-bar/index.vue(479,17): error TS2769: No overload matches this call.
+  Overload 1 of 2, '(o: {}): string[]', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type '{}'.
+  Overload 2 of 2, '(o: object): string[]', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type 'object'.
+src/components/core/forms/art-search-bar/index.vue(480,14): error TS7053: Element implicitly has an 'any' type because expression of type 'string' can't be used to index type 'unknown'.
+  No index signature with a parameter of type 'string' was found on type 'unknown'.
+src/components/core/forms/art-search-bar/index.vue(482,19): error TS2769: No overload matches this call.
+  Overload 1 of 4, '(target: {}, source: Record<string, any>): Record<string, any>', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type '{}'.
+  Overload 2 of 4, '(target: object, ...sources: any[]): any', gave the following error.
+    Argument of type 'T' is not assignable to parameter of type 'object'.
+src/components/core/layouts/art-menus/art-sidebar-menu/widget/SidebarSubmenu.vue(29,8): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/components/core/tables/art-table/index.vue(87,39): error TS2344: Type '(<T extends DefaultRow = DefaultRow>(__VLS_props: VNodeProps & AllowedComponentProps & ComponentCustomProps & { data?: T[] | undefined; ... 66 more ...; "onExpand-change"?: ((row: T, expanded: boolean) => any) | undefined; }, __VLS_ctx?: { ...; } | undefined, __VLS_exposed?: ((exposed: { ...; }) => void) | undefined...' does not satisfy the constraint 'abstract new (...args: any) => any'.
+  Type '(<T extends DefaultRow = DefaultRow>(__VLS_props: VNodeProps & AllowedComponentProps & ComponentCustomProps & { data?: T[] | undefined; ... 66 more ...; "onExpand-change"?: ((row: T, expanded: boolean) => any) | undefined; }, __VLS_ctx?: { ...; } | undefined, __VLS_exposed?: ((exposed: { ...; }) => void) | undefined...' provides no match for the signature 'new (...args: any): any'.
+src/utils/http/index.ts(53,24): error TS2339: Property 'includes' does not exist on type 'string | number | boolean | string[] | AxiosHeaders'.
+  Property 'includes' does not exist on type 'number'.
+src/views/monitor/etf/index.vue(619,35): error TS2322: Type '(tab: string) => void' is not assignable to type '(name: TabPaneName) => any'.
+  Types of parameters 'tab' and 'name' are incompatible.
+    Type 'TabPaneName' is not assignable to type 'string'.
+      Type 'number' is not assignable to type 'string'.
+src/views/monitor/etf/index.vue(655,26): error TS2322: Type 'string' is not assignable to type '"primary" | "success" | "warning" | "info" | "danger" | undefined'.
+src/views/monitor/outcomes/index.vue(62,41): error TS2339: Property 't1' does not exist on type '{}'.
+src/views/monitor/outcomes/index.vue(63,41): error TS2339: Property 't5' does not exist on type '{}'.
+src/views/monitor/outcomes/index.vue(64,43): error TS2339: Property 't10' does not exist on type '{}'.
+src/views/monitor/outcomes/index.vue(215,22): error TS2322: Type 'string' is not assignable to type '"primary" | "success" | "warning" | "info" | "danger" | undefined'.
+src/views/monitor/overview/index.vue(8,19): error TS2322: Type 'string' is not assignable to type '"primary" | "success" | "warning" | "info" | "danger" | undefined'.
+src/views/monitor/overview/index.vue(68,20): error TS2322: Type 'string' is not assignable to type '"primary" | "success" | "warning" | "info" | "danger" | undefined'.
+src/views/monitor/watchlist/index.vue(76,68): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(78,35): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(80,30): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(147,60): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(148,55): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(148,104): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(149,25): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(151,36): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(151,77): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(154,60): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(154,79): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(155,59): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(155,78): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+src/views/monitor/watchlist/index.vue(156,70): error TS2345: Argument of type 'DefaultRow' is not assignable to parameter of type 'WatchlistRow'.
+  Type 'DefaultRow' is missing the following properties from type 'WatchlistRow': code, name, price, change_pct, and 6 more.
+ ELIFECYCLE  Command failed with exit code 2.

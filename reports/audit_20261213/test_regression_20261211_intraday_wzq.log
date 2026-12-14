@@ -1,0 +1,28 @@
+test_breakout_without_acceleration_not_confirmed (__main__.TestIntradayWzq.test_breakout_without_acceleration_not_confirmed) ... ok
+test_closing_auction_quote_rejected_even_if_request_started_earlier (__main__.TestIntradayWzq.test_closing_auction_quote_rejected_even_if_request_started_earlier) ... ok
+test_complete_poll_restart_and_read_api_without_side_effects (__main__.TestIntradayWzq.test_complete_poll_restart_and_read_api_without_side_effects) ... ok
+test_confirmation_does_not_chase_large_jump (__main__.TestIntradayWzq.test_confirmation_does_not_chase_large_jump) ... ok
+test_confirmation_must_wait_45_seconds (__main__.TestIntradayWzq.test_confirmation_must_wait_45_seconds) ... ok
+test_confirmation_respects_market_gate (__main__.TestIntradayWzq.test_confirmation_respects_market_gate) ... ok
+test_confirmed_candidate_invalidates_or_expires_above_cap (__main__.TestIntradayWzq.test_confirmed_candidate_invalidates_or_expires_above_cap) ... ok
+test_email_failure_retries_only_failed_channel_without_duplicate_notice (__main__.TestIntradayWzq.test_email_failure_retries_only_failed_channel_without_duplicate_notice) ... ok
+test_fall_back_before_confirmation_cancels_breakout (__main__.TestIntradayWzq.test_fall_back_before_confirmation_cancels_breakout) ... ok
+test_gate_uses_previous_date_even_without_today_in_cache (__main__.TestIntradayWzq.test_gate_uses_previous_date_even_without_today_in_cache) ... ok
+test_initial_day_low_does_not_prove_observed_weakness (__main__.TestIntradayWzq.test_initial_day_low_does_not_prove_observed_weakness) ... ok
+test_no_new_signals_in_lunch_weekend_or_closing_auction (__main__.TestIntradayWzq.test_no_new_signals_in_lunch_weekend_or_closing_auction) ... ok
+test_notification_failure_is_retried_and_disabled_scan_is_idle (__main__.TestIntradayWzq.test_notification_failure_is_retried_and_disabled_scan_is_idle) ... ok
+test_prepare_yesterday_only_with_board_and_amount_filters (__main__.TestIntradayWzq.test_prepare_yesterday_only_with_board_and_amount_filters) ... ok
+test_price_scale_maps_yesterday_low_to_current_preclose (__main__.TestIntradayWzq.test_price_scale_maps_yesterday_low_to_current_preclose) ... ok
+test_quote_age_measured_after_network_request (__main__.TestIntradayWzq.test_quote_age_measured_after_network_request) ... ok
+test_quote_gap_restarts_confirmation (__main__.TestIntradayWzq.test_quote_gap_restarts_confirmation) ... ok
+test_quote_validation_rejects_stale_future_missing_time_and_wrong_units (__main__.TestIntradayWzq.test_quote_validation_rejects_stale_future_missing_time_and_wrong_units) ... ok
+test_read_endpoint_never_scans_or_pushes (__main__.TestIntradayWzq.test_read_endpoint_never_scans_or_pushes) ... ok
+test_repeated_timestamp_does_not_confirm (__main__.TestIntradayWzq.test_repeated_timestamp_does_not_confirm) ... ok
+test_scheduler_start_refresh_and_disable (__main__.TestIntradayWzq.test_scheduler_start_refresh_and_disable) ... ok
+test_sequential_confirmation_only_after_new_quote_and_volume (__main__.TestIntradayWzq.test_sequential_confirmation_only_after_new_quote_and_volume) ... ok
+test_strong_from_open_cannot_skip_weak (__main__.TestIntradayWzq.test_strong_from_open_cannot_skip_weak) ... ok
+
+----------------------------------------------------------------------
+Ran 23 tests in 0.091s
+
+OK

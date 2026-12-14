@@ -1,0 +1,24 @@
+{
+  "source_signals": 665,
+  "next_open_earliest_next_day_confirm": {
+    "n": 665,
+    "mean_pct": 0.6267,
+    "median_pct": -1.6216,
+    "win_pct": 39.25
+  },
+  "with_example_roundtrip_cost_0_3pct": {
+    "n": 665,
+    "mean_pct": 0.3267,
+    "median_pct": -1.9216,
+    "win_pct": 37.74
+  },
+  "signal_day_sealed_n": 656,
+  "next_entry_one_price_limitup_n": 16,
+  "notes": [
+    "Same selected signals; holding overlap was selected using original close-fill exits",
+    "Buy at next open, sell at earliest following session close using original fast_exit",
+    "No buy/sell fill guarantee, suspension/limit-down model, or portfolio capital constraints",
+    "0.3pct cost is an illustrative scenario, not an actual fee schedule",
+    "Not a complete next-open strategy or independent out-of-sample validation"
+  ]
+}

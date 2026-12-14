@@ -1,0 +1,17 @@
+[1] EtfItem 新字段解析与回写
+  OK  alert_below 往返保留 1.2
+  OK  alert_below_note 往返保留 
+  OK  未设置时默认 None 
+[2] intraday_check 手动盯盘线触发
+  OK  跌破盯盘线触发预警 alerts=[{'code': '588000', 'name': '科创50ETF', 'direction': 'down', 'kind': '📌手动盯盘线触发', 'price': 1.19, 'line': 1.2, 'note': '跌破先减一半'}]
+  OK  预警文案含自定义纪律 [{'code': '588000', 'name': '科创50ETF', 'direction': 'down', 'kind': '📌手动盯盘线触发', 'price': 1.19, 'line': 1.2, 'note': '跌破先减一半'}]
+  OK  阈值行=盯盘线价格 [{'code': '588000', 'name': '科创50ETF', 'direction': 'down', 'kind': '📌手动盯盘线触发', 'price': 1.19, 'line': 1.2, 'note': '跌破先减一半'}]
+  OK  未设线的标的不触发 []
+  OK  同标的同日去重 []
+  OK  未跌破不触发 []
+  OK  等于盯盘线也触发（<=） [{'code': '588000', 'name': '科创50ETF', 'direction': 'down', 'kind': '📌手动盯盘线触发', 'price': 1.2, 'line': 1.2, 'note': '跌破先减一半'}]
+[3] 真实配置登记检查
+  OK  真实 config 159311 已设 1.20 盯盘线 {'code': '159311', 'name': '数字经济ETF易方达', 'alert_below': 1.2, 'alert_below_note': '减半纪律线：跌破1.20先减一半仓位（12-01买入1.247，明日执行）；不破继续持有'}
+  OK  文案含减半纪律 
+
+共 12 项：PASS=12 FAIL=0

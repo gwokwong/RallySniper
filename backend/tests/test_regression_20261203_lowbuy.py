@@ -2,7 +2,7 @@
 """回归：低吸提醒（tailpick.watch / 明日候选→低吸观察→盘中触发）。
 
 场景（全程打桩不联网）：
- 1) build_buy_watch：区间=[昨收, 昨收×1.03]、止损=信号日最低
+ 1) build_buy_watch：区间=[信号日收盘, 信号日收盘×1.03]、止损=信号日最低
  2) 技术补位票不参与低吸
  3) K线缺失跳过不抛
  4) persist_buy_watch：原子落盘、created=生成日
@@ -31,14 +31,20 @@ import pandas as pd
 from app import datasource as ds
 from app import tailpick as tp
 from app import notifications, notifier
-from app.config import load_config
+from app.config import load_config, AppConfig
 
 TMP = Path(tempfile.mkdtemp(prefix="lowbuy_"))
 _results = []
-# watch_check 内部用 datetime.now() 取当日；测试日期必须跟随系统时钟，否则
-# 过了零点后硬编码 20261203 会被当成「非交易时段」而假失败。
-TODAY_STR = datetime.now().strftime("%Y%m%d")
-CREATED_STR = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+# 固定周五生成、周一生效；不依赖真实时钟、交易日或邮件设置。
+TODAY_STR = "20261214"
+CREATED_STR = "20261211"
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 14, 10, 0, tzinfo=tz)
+tp.datetime = Clock
+ds.previous_trading_date = lambda: CREATED_STR
+tp.load_config = lambda: AppConfig(notification=[])
 
 
 def check(name, cond, detail=""):
@@ -56,8 +62,8 @@ tp.WATCH_FILE = TMP / "tailpick_watch.json"
 
 # ----------------------------- 1. 区间计算 -----------------------------
 print("== 1) build_buy_watch 区间口径 ==")
-KLINE = pd.DataFrame({          # 最后一条=信号日（盘中），倒数第二条=昨收来源
-    "date": [f"2026-12-0{i}" for i in range(1, 7)],
+KLINE = pd.DataFrame({          # 最后一条=信号日收盘，作为下一交易日昨收锚
+    "date": ["2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"],
     "close": [10.0, 10.2, 10.5, 10.4, 10.6, 11.0],
     "high":  [10.5, 10.6, 10.8, 10.7, 10.9, 11.4],
     "low":   [9.8, 10.0, 10.2, 10.1, 10.3, 10.5],
@@ -66,12 +72,13 @@ STOCKS = [
     {"code": "600001", "name": "甲", "pool": "strategy", "signal": "买进A"},
     {"code": "600002", "name": "乙", "pool": "technical", "signal": "技术补位"},
 ]
-with um.patch.object(ds, "stock_history", lambda code, days=30: KLINE.copy()):
+with um.patch.object(ds, "effective_trading_date", lambda: {"date": CREATED_STR}), \
+     um.patch.object(ds, "stock_history", lambda code, days=30: KLINE.copy()):
     items = tp.build_buy_watch(STOCKS)
 check("仅策略命中票参与", len(items) == 1 and items[0]["code"] == "600001", str(items))
 it = items[0]
-check("区间下沿=昨收", it["zone_lo"] == 10.6, str(it))
-check("区间上沿=昨收×1.03", abs(it["zone_hi"] - 10.92) < 1e-9, str(it))
+check("区间下沿=信号日收盘", it["zone_lo"] == 11.0, str(it))
+check("区间上沿=信号日收盘×1.03", abs(it["zone_hi"] - 11.33) < 1e-9, str(it))
 check("止损=信号日最低", it["stop"] == 10.5, str(it))
 
 # ----------------------------- 3. K线缺失 -----------------------------
@@ -109,13 +116,16 @@ def reset_state():
     tmp = tp.WATCH_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
     tmp.replace(tp.WATCH_FILE)
-    tp._LOWBUY_ALERTED.clear()
+    for item in st["items"]:
+        item.pop("events", None)
+        item.pop("invalid", None)
+    tp._save_watch(st)
     ALERTS_SENT.clear()
 
 def run_check(price):
     reset_state()
     with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(TP_NOW)), \
-         um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": price}}), \
+         um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": price, "low": price, "quote_time": "20261214100000"}}), \
          um.patch.object(notifications, "add", fake_notify), \
          um.patch.object(notifier, "broadcast",
                          lambda cfg, t, b, s: ALERTS_SENT.append((t, b))):
@@ -139,25 +149,24 @@ with um.patch.object(ds, "effective_trading_date",
 check("非交易时段不触发", not r.get("alerts"), str(r))
 
 # 7) 回落进区间 → 低吸机会
-r = run_check(10.75)
+r = run_check(11.1)
 check("进区间推「低吸机会」", len(r["alerts"]) == 1 and r["alerts"][0]["kind"] == "低吸机会",
       str(r["alerts"]))
-check("提醒含区间与止损", "10.6~10.92" in str(r["alerts"]) and "10.5" in str(r["alerts"]),
+check("提醒含区间与止损", "11.0~11.33" in str(r["alerts"]) and "10.5" in str(r["alerts"]),
       str(r["alerts"]))
 
 # 8) 去重：第二次调用不再提醒（保留 7) 写入的去重集合，不清空）
 with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(TP_NOW)), \
-     um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": 10.75}}), \
+     um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": 11.1, "low": 11., "quote_time": "20261214100000"}}), \
      um.patch.object(notifications, "add", fake_notify), \
      um.patch.object(notifier, "broadcast", lambda cfg, t, b, s: None):
     r2 = tp.watch_check()
 check("重复调用去重", not r2["alerts"], str(r2["alerts"]))
 
 # 9) 跌破止损 → 破位放弃（可独立于进区间各推一次）
-tp._LOWBUY_ALERTED.clear()
 reset_state()
 with um.patch.object(ds, "effective_trading_date", lambda now=None: dict(TP_NOW)), \
-     um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": 10.2}}), \
+     um.patch.object(ds, "spot_quote_map", lambda codes: {"600001": {"price": 10.2, "low": 10.2, "quote_time": "20261214100000"}}), \
      um.patch.object(notifications, "add", fake_notify), \
      um.patch.object(notifier, "broadcast", lambda cfg, t, b, s: None):
     r3 = tp.watch_check()
@@ -165,7 +174,7 @@ check("破位推「低吸·破位放弃」",
       len(r3["alerts"]) == 1 and r3["alerts"][0]["kind"] == "低吸·破位放弃", str(r3["alerts"]))
 
 # 10) 高开超区间不提醒
-r4 = run_check(11.2)
+r4 = run_check(11.5)
 check("高于区间不提醒", not r4["alerts"], str(r4["alerts"]))
 
 # ----------------------------- 11. 调度注册 -----------------------------
