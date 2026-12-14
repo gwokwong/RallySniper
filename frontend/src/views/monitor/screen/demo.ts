@@ -1,6 +1,6 @@
 // 仅供用户主动进入演示模式时展示；从不作为接口失败时的回退数据。
 import type { MarketSignal, IntradayWzqStatus, SellSignal, SentimentPanel } from '@/api/monitor'
-import type { ScanSnapshot, ScreenKline } from '@/api/screen'
+import type { HoldingQuote, ScanSnapshot, ScreenKline } from '@/api/screen'
 
 export const demoDate = '2026-12-11'
 export const demoSnapshot: ScanSnapshot = {
@@ -11,8 +11,16 @@ export const demoSnapshot: ScanSnapshot = {
   last_scan: `${demoDate}T10:36:20`,
   last_duration: 86.4,
   scan_date: demoDate,
+  outcome: 'complete',
   market_regime: { bull: true, label: '站上 MA20' },
-  ignition: { ignited: true, median: 3.36, threshold: 3, today_zt: 67, size_tier_label: '试错档' }
+  ignition: {
+    ignited: true,
+    median: 3.36,
+    threshold: 3,
+    today_zt: 67,
+    size_tier: 'probe',
+    size_tier_label: '试错档'
+  }
 }
 
 export const demoSignals: MarketSignal[] = [
@@ -82,6 +90,17 @@ export const demoSell: SellSignal[] = [
     reasons: ['现价跌破 MA20 防守线', '盘中预警，等待尾盘确认']
   }
 ]
+
+export const demoHoldings: HoldingQuote[] = [demoSell[0], demoSignals[1]].map(
+  ({ code, name, price, change_pct }) => ({
+    code,
+    name,
+    price,
+    change_pct,
+    quote_time: '20261211103628',
+    quote_status: 'live'
+  })
+)
 
 export const demoSentiment: SentimentPanel = {
   date: demoDate,

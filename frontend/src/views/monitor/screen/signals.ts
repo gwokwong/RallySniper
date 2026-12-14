@@ -1,11 +1,29 @@
 import type { IntradayWzqStatus, MarketStatus, MarketSignal, SellSignal } from '@/api/monitor'
-import type { ScanSnapshot, ScreenKline, SellStatus } from '@/api/screen'
+import type {
+  HoldingQuote,
+  IgnitionStatus,
+  ScanSnapshot,
+  ScreenKline,
+  SellStatus
+} from '@/api/screen'
 
 export const normalizeDate = (value?: string | null) => {
   const compact = (value || '').slice(0, 10).replace(/-/g, '')
   return /^[0-9]{8}$/.test(compact)
     ? `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`
     : ''
+}
+
+export function refreshDelay(market: MarketStatus | null, elapsedMs: number) {
+  if (market?.status === 'trading') return 30_000
+  const idle = 15 * 60_000
+  if (market?.status !== 'pre_open' && market?.status !== 'lunch') return idle
+
+  // 用服务端的上海时间对齐开盘，扣除等待其他接口的时间。
+  const open = market.status === 'pre_open' ? '09:30:00' : '13:00:00'
+  const at = (time: string) => Date.parse(`${market.date}T${time}+08:00`)
+  const untilOpen = at(open) - at(market.time)
+  return untilOpen > 0 ? Math.min(idle, Math.max(0, untilOpen - elapsedMs)) : idle
 }
 
 export function activeBuyItems(
@@ -108,11 +126,77 @@ export function chartAtScan(bars: ScreenKline[], selected: MarketSignal, previou
   return rows.slice(-60)
 }
 
-export function quoteTime(value?: string) {
+export function quoteTime(value?: string | null) {
   return (
     value
       ?.match(/^\d{8}(\d{2})(\d{2})(\d{2})$/)
       ?.slice(1)
       .join(':') || ''
   )
+}
+
+export function breadthLabel(
+  scan: ScanSnapshot | null,
+  watch: IgnitionStatus | null,
+  date: string
+) {
+  const state = watch?.state
+  const confirmed = date && watch?.enabled && state?.confirmed && normalizeDate(state.date) === date
+  const labels: string[] = []
+  const ign = scan?.ignition
+  if (
+    scan?.last_scan &&
+    !scan.running &&
+    (scan.outcome === 'complete' || scan.outcome === 'paused')
+  ) {
+    if (ign?.size_tier) {
+      const name = ign.size_tier === 'probe' ? '试错档' : '全仓档'
+      const active = scan.outcome === 'complete' && ign.ignited && !(confirmed && state.collapsed)
+      labels.push(`扫描广度 · ${active && ign.size_tier_label ? ign.size_tier_label : name}`)
+    } else if (ign?.ignited || scan.warnings?.includes('涨停广度'))
+      labels.push('扫描广度 · 档位未知')
+  }
+  if (confirmed) {
+    const tier = state.today_zt && state.tier ? state.tier : '档位未知'
+    labels.push(
+      `${state.confirmed_time || ''} 点火确认 · ${tier}${state.collapsed ? '（已退潮）' : ''}`
+    )
+  }
+  return labels.join(' / ')
+}
+
+export function holdingRows(rows: HoldingQuote[], market: MarketStatus | null, elapsedMs: number) {
+  const date = normalizeDate(market?.scan_date)
+  const time = Date.parse(`${market?.date}T${market?.time}+08:00`) + elapsedMs
+  return rows.map((row) => {
+    const stamp = row.quote_time || ''
+    const clock = quoteTime(stamp)
+    if (
+      date &&
+      clock &&
+      normalizeDate(stamp.slice(0, 8)) === date &&
+      row.price != null &&
+      row.price > 0
+    ) {
+      if (row.quote_status === 'close' && date === normalizeDate(market?.close_date)) return row
+      if (
+        row.quote_status === 'lunch' &&
+        market?.status === 'lunch' &&
+        time < Date.parse(`${date}T13:00:00+08:00`)
+      )
+        return row
+      if (row.quote_status === 'live' && market?.status === 'trading') {
+        const age = time - Date.parse(`${date}T${clock}+08:00`)
+        const end = clock < '12:00:00' ? '11:30:00' : '15:00:00'
+        if (age >= 0 && age <= 90000 && time <= Date.parse(`${date}T${end}+08:00`)) return row
+      }
+    }
+    return {
+      ...row,
+      price: null,
+      change_pct: null,
+      quote_time: null,
+      quote_status: 'stale' as const
+    }
+  })
 }

@@ -2,13 +2,17 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   activeBuyItems,
+  breadthLabel,
+  holdingRows,
   normalizeDate,
+  quoteTime,
+  refreshDelay,
   scanItems,
   riskItems,
   chartAtScan,
   riskScanComplete
 } from './signals'
-import { demoIntraday, demoSignals, demoSnapshot, demoSell } from './demo'
+import { demoHoldings, demoIntraday, demoSignals, demoSnapshot, demoSell } from './demo'
 import type { MarketStatus } from '@/api/monitor'
 
 const market: MarketStatus = {
@@ -19,10 +23,92 @@ const market: MarketStatus = {
   timezone: 'Asia/Shanghai'
 }
 
+test('only trading sessions poll the dashboard every 30 seconds', () => {
+  assert.equal(refreshDelay(market, 0), 30_000)
+  for (const [status, time] of [
+    ['pre_open', '08:00:00'],
+    ['lunch', '12:00:00'],
+    ['after_hours', '15:01:00'],
+    ['closed', '09:29:55'],
+    ['closed', '12:59:55']
+  ]) {
+    assert.equal(refreshDelay({ ...market, status, time }, 0), 900_000)
+  }
+  assert.equal(refreshDelay(null, 0), 900_000)
+})
+
+test('resume at the Shanghai opening even if another data source takes time', () => {
+  const beforeOpen = { ...market, status: 'pre_open', time: '09:29:50' }
+  const lunch = { ...market, status: 'lunch', time: '12:59:20' }
+  assert.equal(refreshDelay(beforeOpen, 3000), 7000)
+  assert.equal(refreshDelay(lunch, 5000), 35_000)
+  assert.equal(refreshDelay(beforeOpen, 11_000), 0)
+})
+
 test('accepts compact and ISO dates, rejects missing dates', () => {
   assert.equal(normalizeDate('20261211'), '2026-12-11')
   assert.equal(normalizeDate('2026-12-11T10:36:28+08:00'), '2026-12-11')
   assert.equal(normalizeDate(null), '')
+})
+
+test('breadth survives warnings, but a paused scan cannot suggest opening a position', () => {
+  const scan = {
+    ...demoSnapshot,
+    warnings: ['动量'],
+    ignition: { ...demoSnapshot.ignition, size_tier_label: '试错档(建议1/4仓)' }
+  }
+  assert.match(breadthLabel(scan, null, market.date), /试错档.*1\/4/)
+  assert.equal(breadthLabel({ ...scan, outcome: 'paused' }, null, market.date), '扫描广度 · 试错档')
+  assert.equal(breadthLabel({ ...scan, running: true }, null, market.date), '')
+  assert.equal(breadthLabel({ ...scan, outcome: 'failed' }, null, market.date), '')
+  assert.match(
+    breadthLabel({ ...scan, ignition: { ignited: true } }, null, market.date),
+    /档位未知/
+  )
+})
+
+test('confirmation has its own date and time, independent of the later scan', () => {
+  const watch = {
+    enabled: true,
+    state: {
+      date: '20261211',
+      confirmed: true,
+      confirmed_time: '10:12',
+      collapsed: false,
+      today_zt: 67,
+      tier: '试错档'
+    }
+  }
+  assert.equal(breadthLabel(null, watch, market.date), '10:12 点火确认 · 试错档')
+  assert.equal(breadthLabel(null, watch, '2026-12-14'), '')
+  const full = {
+    ...demoSnapshot,
+    ignition: { size_tier: 'full' as const, ignited: true, size_tier_label: '全仓档(广度普涨)' }
+  }
+  assert.match(breadthLabel(full, watch, market.date), /扫描广度.*全仓档.*10:12 点火确认.*试错档/)
+  watch.state.collapsed = true
+  assert.match(breadthLabel(full, watch, market.date), /已退潮/)
+  watch.state.today_zt = 0
+  assert.match(breadthLabel(null, watch, market.date), /档位未知/)
+})
+
+test('holding timestamps are readable, live prices expire even with refresh paused', () => {
+  const trading = { ...market, scan_date: '20261211' }
+  assert.equal(quoteTime(demoHoldings[0].quote_time), '10:36:28')
+  assert.deepEqual(holdingRows(demoHoldings, trading, 88000), demoHoldings)
+  for (const row of holdingRows(demoHoldings, trading, 88001)) {
+    assert.equal(row.quote_status, 'stale')
+    assert.equal(row.price, null)
+    assert.equal(row.change_pct, null)
+  }
+  assert.equal(holdingRows(demoHoldings, { ...trading, scan_date: '20261214' }, 0)[0].price, null)
+  assert.equal(holdingRows(demoHoldings, null, 0)[0].price, null)
+  const lunch = { ...trading, status: 'lunch', time: '12:59:59' }
+  const rows = [
+    { ...demoHoldings[0], quote_status: 'lunch' as const, quote_time: '20261211113000' }
+  ]
+  assert.equal(holdingRows(rows, lunch, 0)[0].quote_status, 'lunch')
+  assert.equal(holdingRows(rows, lunch, 1000)[0].quote_status, 'stale')
 })
 
 test('only current, fresh, actionable confirmed candidates are active', () => {

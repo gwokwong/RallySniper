@@ -24,9 +24,22 @@ export interface ScanSnapshot {
   ignition?: {
     median?: number
     threshold?: number
-    today_zt?: number
+    today_zt?: number | null
+    size_tier?: 'full' | 'probe' | null
     size_tier_label?: string
     ignited?: boolean
+  }
+}
+
+export interface IgnitionStatus {
+  enabled: boolean
+  state: {
+    date: string | null
+    confirmed: boolean
+    confirmed_time: string | null
+    collapsed: boolean
+    today_zt: number | null
+    tier: string | null
   }
 }
 
@@ -59,10 +72,20 @@ export interface ScreenKline {
   ma20: number | null
 }
 
+export interface HoldingQuote {
+  code: string
+  name: string
+  price: number | null
+  change_pct: number | null
+  quote_time?: string | null
+  quote_status: 'live' | 'lunch' | 'close' | 'stale'
+}
+
 const quiet = { showErrorMessage: false, timeout: 20000 }
 
 export const screenApi = {
   market: () => request.get<MarketStatus>({ ...quiet, url: '/api/market/status' }),
+  ignition: () => request.get<IgnitionStatus>({ ...quiet, url: '/api/ignition/status' }),
   scan: () =>
     request.get<{
       snapshot: ScanSnapshot
@@ -77,6 +100,7 @@ export const screenApi = {
   monitor: () => request.get<MonitorStatus>({ ...quiet, url: '/api/monitor/status' }),
   sell: () => request.get<{ signals: SellSignal[] }>({ ...quiet, url: '/api/sell/signals' }),
   sellStatus: () => request.get<SellStatus>({ ...quiet, url: '/api/sell/status' }),
+  holdings: () => request.get<{ rows: HoldingQuote[] }>({ ...quiet, url: '/api/holdings' }),
   intraday: () => request.get<IntradayWzqStatus>({ ...quiet, url: '/api/wzq/intraday' }),
   sentiment: () => request.get<SentimentPanel>({ ...quiet, url: '/api/sentiment/panel' }),
   tdx: () => request.get<TdxSnapshot>({ ...quiet, url: '/api/tdx/latest' }),

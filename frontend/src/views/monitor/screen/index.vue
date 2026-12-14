@@ -28,6 +28,8 @@
   import {
     screenApi,
     type MonitorStatus,
+    type HoldingQuote,
+    type IgnitionStatus,
     type ScanSnapshot,
     type ScreenKline,
     type SellStatus,
@@ -43,6 +45,7 @@
   } from '@/api/monitor'
   import {
     demoDate,
+    demoHoldings,
     demoIntraday,
     demoKline,
     demoSell,
@@ -52,9 +55,12 @@
   } from './demo'
   import {
     activeBuyItems,
+    breadthLabel,
+    holdingRows,
     normalizeDate,
     chartAtScan,
     quoteTime,
+    refreshDelay,
     riskItems,
     riskScanComplete,
     scanItems
@@ -79,6 +85,8 @@
   const monitor = ref<MonitorStatus | null>(null)
   const sellStatus = ref<SellStatus | null>(null)
   const sellSignals = ref<SellSignal[]>([])
+  const holdings = ref<HoldingQuote[]>([])
+  const ignition = ref<IgnitionStatus | null>(null)
   const intraday = ref<IntradayWzqStatus | null>(null)
   const sentiment = ref<SentimentPanel | null>(null)
   const tdx = ref<TdxSnapshot | null>(null)
@@ -95,7 +103,7 @@
   let timer: ReturnType<typeof setInterval> | undefined
   let disposed = false
   let chartRequest = 0
-  let nextRefresh = Date.now() + 30000
+  let nextRefresh = 0
   let nextProgress = 0
   let refreshAfterScan = false
 
@@ -151,6 +159,18 @@
     return marketSignals.value.length ? '已完成扫描' : '扫描完成，零命中'
   })
   const warnings = computed(() => scanData.value?.warnings?.join('、'))
+  const breadth = computed(() =>
+    breadthLabel(
+      scanRunning.value || modeChanged.value ? null : scanData.value,
+      demo.value ? null : ignition.value,
+      market.value?.date || ''
+    )
+  )
+  const holdingData = computed(() =>
+    demo.value
+      ? demoHoldings
+      : holdingRows(holdings.value, market.value, Math.max(0, now.value - marketSyncedAt.value))
+  )
   const intraData = computed(() =>
     demo.value
       ? demoIntraday
@@ -361,6 +381,7 @@
     value == null ? '—' : `${value > 0 ? '+' : ''}${fmt(value)}%`
   const timeOnly = (value?: string | null) =>
     value?.match(/[0-9]{2}:[0-9]{2}(?::[0-9]{2})?/)?.[0] || '—'
+  const quoteLabels = { live: '实时', lunch: '午休', close: '收盘', stale: '行情暂不可用' }
   const go = (page: string) => router.push(`/monitor/${page}`)
 
   function log(message: string, tone = 'cyan') {
@@ -390,6 +411,8 @@
           strategies.value = []
         }
         if (name === '持仓风控') sellStatus.value = null
+        if (name === '持仓行情') holdings.value = []
+        if (name === '点火确认') ignition.value = null
         if (name === '情绪周期') sentiment.value = null
         if (name === '通达信指标') tdx.value = null
         if (name === '自动盯盘') monitor.value = null
@@ -418,6 +441,12 @@
       source('持仓风控', screenApi.sellStatus, (d) => {
         sellStatus.value = d
       }),
+      source('持仓行情', screenApi.holdings, (d) => {
+        holdings.value = d.rows || []
+      }),
+      source('点火确认', screenApi.ignition, (d) => {
+        ignition.value = d
+      }),
       source('盘中确认', screenApi.intraday, (d) => {
         intraday.value = d
       }),
@@ -441,7 +470,8 @@
         failed.length ? 'amber' : 'cyan'
       )
     loading.value = false
-    nextRefresh = Date.now() + 30000
+    const finished = Date.now()
+    nextRefresh = finished + refreshDelay(market.value, finished - marketSyncedAt.value)
     if (refreshAfterScan) {
       refreshAfterScan = false
       load()
@@ -534,7 +564,11 @@
     timer = setInterval(() => {
       now.value = Date.now()
       if (demo.value || document.hidden) return
-      if (scanRunning.value && (autoRefresh.value || scanning.value) && now.value >= nextProgress)
+      if (
+        scanRunning.value &&
+        (scanning.value || (autoRefresh.value && trading.value)) &&
+        now.value >= nextProgress
+      )
         checkProgress()
       if (autoRefresh.value && now.value >= nextRefresh) load()
     }, 1000)
@@ -695,7 +729,9 @@
           >{{ riskReady ? sellData.length.toString().padStart(2, '0') : '—'
           }}<small>条当日提醒</small><CircleCheck class="metric-watermark" /></div
         ><div class="metric-foot"
-          ><span>已标记 {{ demo ? 8 : (sellStatus?.holdings.length ?? '—') }} 只持仓</span
+          ><span
+            >已标记
+            {{ demo ? demoHoldings.length : (sellStatus?.holdings.length ?? '—') }} 只持仓</span
           ><b>{{ riskLabel }}</b></div
         ></article
       >
@@ -727,6 +763,44 @@
           <button class="engine-settings" @click="go('settings')"
             ><Operation />配置我的指标与扫描规则<Right
           /></button>
+        </section>
+        <section class="terminal-panel holdings-panel">
+          <div class="panel-heading"
+            ><h2><i></i>持仓实时跟踪</h2
+            ><span
+              >{{ demo ? '示例' : scanDate }} ·
+              {{ !demo && failures.includes('持仓行情') ? '—' : holdingData.length }} 只</span
+            ></div
+          >
+          <div v-if="!holdingData.length" class="holding-empty">{{
+            failures.includes('持仓行情')
+              ? '持仓行情连接失败'
+              : loading
+                ? '正在同步持仓'
+                : '暂无标记持仓'
+          }}</div>
+          <div class="holding-list">
+            <div v-for="row in holdingData" :key="row.code" class="holding-row">
+              <div class="holding-name"
+                ><strong>{{ row.name }}</strong
+                ><small>{{ row.code }}</small></div
+              >
+              <div class="holding-quote">
+                <strong>{{ fmt(row.price) }}</strong>
+                <span
+                  :class="
+                    row.change_pct == null ? '' : row.change_pct >= 0 ? 'rose-text' : 'green-text'
+                  "
+                  >{{ pct(row.change_pct) }}</span
+                >
+              </div>
+              <div class="holding-time" :class="{ stale: row.quote_status === 'stale' }">
+                <span>{{ demo ? '示例' : quoteLabels[row.quote_status] }}</span><small>{{
+                  quoteTime(row.quote_time) || '—'
+                }}</small>
+              </div>
+            </div>
+          </div>
         </section>
         <section class="terminal-panel sentiment-panel">
           <div class="panel-heading"
@@ -768,7 +842,8 @@
         <section class="terminal-panel radar-panel">
           <div class="panel-heading"
             ><h2><i></i>全市场信号雷达</h2
-            ><span class="live-label"
+            ><strong v-if="breadth" class="breadth-label">{{ breadth }}</strong
+            ><span v-else class="live-label"
               ><i></i
               >{{ demo ? 'DEMO PREVIEW' : scanRunning ? 'SCANNING' : 'SIGNAL MONITOR' }}</span
             ></div
@@ -795,19 +870,17 @@
               ><div class="radar-state"
                 ><span class="status-light"></span
                 >{{
-                  warnings
-                    ? `缺少${warnings}数据`
-                    : scanRunning
-                      ? '扫描中'
-                      : scanData?.outcome === 'paused'
-                        ? '策略暂停 · 详见候选池'
-                        : scanData?.outcome === 'failed'
-                          ? '扫描失败'
-                          : scanData?.ignition?.ignited
-                            ? scanData.ignition.size_tier_label
-                            : complete
-                              ? '扫描快照'
-                              : '等待扫描'
+                  scanRunning
+                    ? '扫描中'
+                    : scanData?.outcome === 'paused'
+                      ? '策略暂停 · 详见候选池'
+                      : scanData?.outcome === 'failed'
+                        ? '扫描失败'
+                        : warnings
+                          ? `缺少${warnings}数据`
+                          : complete
+                            ? '扫描快照'
+                            : '等待扫描'
                 }}</div
               ><div class="radar-run-info"
                 ><span
@@ -1137,9 +1210,9 @@
           ><h2><i></i>执行状态</h2><span>SYSTEM HEALTH</span></div
         ><div class="system-items"
           ><div
-            ><span><Refresh />大屏刷新</span
-            ><button :aria-pressed="autoRefresh" @click="autoRefresh = !autoRefresh"
-              >{{ autoRefresh ? '30s 自动' : '已暂停'
+            ><span><Refresh />大屏刷新</span><b v-if="demo">演示模式</b>
+            <button v-else :aria-pressed="autoRefresh" @click="autoRefresh = !autoRefresh"
+              >{{ !autoRefresh ? '已暂停' : trading ? '30s 自动' : '15 分钟自动'
               }}<i :class="{ enabled: autoRefresh }"></i></button></div
           ><div
             ><span><Compass />标的池盯盘</span

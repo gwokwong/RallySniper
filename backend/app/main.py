@@ -361,6 +361,8 @@ def _watchlist_rows() -> dict[str, Any]:
     cfg = load_config()
     codes = [_normalize_code(c) for c in cfg.watchlist]
     codes = list(dict.fromkeys(c for c in codes if len(c) == 6))
+    eff = ds.effective_trading_date()
+    quotes = {} if eff["is_closed"] else ds.fresh_quote_map(codes, eff["date"])
     enabled = {**cfg.strategies.as_dict(), **cfg.bear_strategies.as_dict()}
     signals = mainwave.scan_watchlist(
         codes, cfg.strategy_rules.model_dump(), enabled
@@ -377,13 +379,25 @@ def _watchlist_rows() -> dict[str, Any]:
         turnover: float | None = None
         volume_ratio: float | None = None
         date = ""
+        q = quotes.get(code)
+        if q:
+            try:
+                price = round(float(q["price"]), 2)
+                change = round(float(q["change_pct"]), 2)
+                date = f"{q['quote_time'][:4]}-{q['quote_time'][4:6]}-{q['quote_time'][6:8]}"
+            except (TypeError, ValueError, KeyError):
+                q = None
         hist = ds.stock_history(code)
         if hist is not None and not hist.empty:
             cur = hist.iloc[-1]
             try:
-                price = round(float(cur["close"]), 2)
-                change = round(float(cur["pct_change"]), 2)
-                date = str(cur["date"])
+                history_date = str(cur["date"]).replace("-", "")[:8]
+                # 盘中只能显示有效的当日实时行情；盘后无实时报价时，
+                # 仅允许回退到目标交易日已完成的收盘K线。
+                if not q and (eff["is_closed"] or (eff["market_status"] == "after_hours" and history_date == eff["date"])):
+                    price = round(float(cur["close"]), 2)
+                    change = round(float(cur["pct_change"]), 2)
+                    date = str(cur["date"])
             except (TypeError, ValueError, KeyError):
                 pass
             if "turnover" in hist.columns:
@@ -539,8 +553,11 @@ def watchlist_reorder(req: WatchlistOrderRequest) -> dict[str, Any]:
 def holdings_detail() -> dict[str, Any]:
     cfg = load_config()
     if not cfg.holdings:
-        return ok({"rows": [], "codes": []})
-    quotes = ds.spot_quote_map(cfg.holdings)
+        return ok({"rows": [], "codes": [], "market_status": ds.market_status()["status"]})
+    eff = ds.effective_trading_date()
+    market_status = eff["market_status"]
+    quotes = ds.fresh_quote_map(cfg.holdings, eff["date"])
+    session = {"trading": "live", "lunch": "lunch"}.get(market_status, "close")
     names = ds.stock_code_names()
     rows = []
     for code in cfg.holdings:
@@ -556,8 +573,11 @@ def holdings_detail() -> dict[str, Any]:
             "profit_pct": profit_pct,
             "change_pct": q.get("change_pct"),
             "volume_ratio": q.get("volume_ratio"),
+            "quote_time": q.get("quote_time"),
+            "quote_status": session if q else "stale",
         })
-    return ok({"rows": rows, "codes": list(cfg.holdings), "costs": cfg.holding_costs})
+    return ok({"rows": rows, "codes": list(cfg.holdings), "costs": cfg.holding_costs,
+               "market_status": market_status})
 
 
 @app.post("/api/holdings")
@@ -778,25 +798,12 @@ def market_scan_now(push: bool = False) -> dict[str, Any]:
 def market_signals() -> dict[str, Any]:
     """仅展示当前有效交易日的结果。空命中也是一次有效扫描。"""
     eff = ds.effective_trading_date()
-    with market_scan.state._lock:
-        snap = market_scan.state.snapshot()
-        signals = market_scan.latest_signals()
-    if not snap["running"] and not snap["last_scan"]:
-        saved = market_scan.last_scan_persisted() or {}
-        snap.update(saved.get("snapshot") or {})
-        signals = saved.get("signals") or []
-    target = eff["date"]
     cfg = market_scan.effective_config()
-    same_day = str(snap.get("scan_date")).replace("-", "") == target
-    changed = same_day and snap.get("last_scan") and snap.get("config_key") != market_scan.scan_config_key(cfg)
-    if not same_day or changed:
-        snap = {**market_scan.MarketScanState().snapshot(), "running": snap["running"],
-                "scan_date": target, "scan_date_label": eff["label"],
-                "note": "请按当前策略配置重新扫描" if changed else "该交易日尚未扫描，点击「立即扫描」获取信号"}
-        signals = []
+    snap, signals = market_scan.current_scan(eff["date"], cfg)
+    if not snap["scan_date"]:
+        snap.update(scan_date=eff["date"], scan_date_label=eff["label"])
     if snap["running"]:
         snap["note"] = "正在扫描"
-    signals = [s for s in signals if str(s.get("date")).replace("-", "")[:8] == target]
     snap.update(signal_count=len(signals), is_closed=eff["is_closed"], market_label=eff["market_label"])
     last = {"saved_at": snap.get("last_saved_at"), "source": snap.get("last_source")}
     strategies = [key for key in ("洗盘反包", "涨停回调", "强势续攻") if cfg.strategies.as_dict().get(key)]

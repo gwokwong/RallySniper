@@ -908,8 +908,7 @@ def run_market_push(push_time: str | None = None, source: str = "系统定时") 
                           "probe": "试错档（建议1/4仓位，广度不足胜率回测19.8%）"}.get(
                 ign.get("size_tier"), "档位未知")
             content += (
-                f"\n【广度档位】今日涨停 {ign['today_zt']} 家（阈值 {ign.get('tier_th', 100)}）→ {tier_label}；"
-                f"试错档请按纪律控制仓位。"
+                f"\n【广度档位】今日涨停 {ign['today_zt']} 家（阈值 {ign.get('tier_th', 100)}）→ {tier_label}。"
             )
             # 置信档位汇总（2026-11-25 因子研究：板块效应×情绪高度 → 高置信档回测86.6%）
             if signals:

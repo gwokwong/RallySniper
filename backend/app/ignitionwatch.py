@@ -18,6 +18,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from . import datasource as ds, notifications, notifier, patternwatch, signalstore
 from .config import effective_config, load_config
@@ -86,13 +87,15 @@ def _load_persisted() -> None:
         if not STATE_FILE.exists():
             return
         raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        if raw.get("date") != datetime.now().strftime("%Y%m%d"):
+        if raw.get("date") != datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"):
             return
         state.date = raw.get("date")
         state.readings = deque(raw.get("readings", []), maxlen=20)
         state.confirmed = raw.get("confirmed", False)
         state.confirmed_time = raw.get("confirmed_time")
         state.confirmed_median = raw.get("confirmed_median")
+        state.today_zt = raw.get("today_zt")
+        state.tier = raw.get("tier")
         state.collapsed = raw.get("collapsed", False)
         state.collapsed_time = raw.get("collapsed_time")
         state.streak = raw.get("streak", 0)
@@ -139,7 +142,7 @@ def check() -> dict[str, Any]:
 
     eff = ds.effective_trading_date()
     today = eff["date"]
-    now_hm = datetime.now().strftime("%H:%M")
+    now_hm = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M")
     with state._lock:
         if state.date != today:
             state.reset_for(today)
@@ -175,13 +178,13 @@ def check() -> dict[str, Any]:
                 today_zt = None
                 try:
                     detail = ds.limit_up_pool_detail(today, ttl=120)
-                    today_zt = len(detail) if detail else 0
+                    today_zt = len(detail) if detail else None
                 except Exception:  # noqa: BLE001
                     today_zt = None
                 state.today_zt = today_zt
                 if today_zt is None:
                     tier = "档位未知"
-                    tier_note = "实时涨停家数获取失败，按试错档谨慎处理"
+                    tier_note = "实时涨停家数获取失败，广度档位未知"
                 elif today_zt >= tier_th:
                     tier = "全仓档"
                     tier_note = f"普涨高潮（≥{tier_th:g}家），此类信号胜率回测 67%~82%"

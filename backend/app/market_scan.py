@@ -109,6 +109,27 @@ def last_scan_persisted() -> dict[str, Any] | None:
     return scanstore.load("scan")
 
 
+def current_scan(target: str, cfg: AppConfig) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """大屏和尾盘通知共用同一交易日、同一策略配置下的最近扫描。"""
+    with state._lock:
+        snap = state.snapshot()
+        signals = latest_signals()
+    if not snap["running"]:
+        # 另一进程的定时推送可能更新了落盘记录，不用旧成功记录覆盖新失败。
+        saved = last_scan_persisted() or {}
+        stored = saved.get("snapshot") or {}
+        same_date = str(stored.get("scan_date")).replace("-", "") == target
+        if same_date and (not snap["last_scan"] or (stored.get("last_scan") or "") > snap["last_scan"]):
+            snap = {**MarketScanState().snapshot(), **stored}
+            signals = saved.get("signals") or []
+    same_day = str(snap.get("scan_date")).replace("-", "") == target
+    changed = same_day and snap["last_scan"] and snap.get("config_key") != scan_config_key(cfg)
+    if not same_day or changed:
+        note = "请按当前策略配置重新扫描" if changed else "该交易日尚未扫描，点击「立即扫描」获取信号"
+        return {**MarketScanState().snapshot(), "running": snap["running"], "note": note}, []
+    return snap, [s for s in signals if str(s.get("date")).replace("-", "")[:8] == target]
+
+
 def _date_fields() -> dict[str, Any]:
     """当前扫描数据对应的交易日标注，供各返回分支复用。"""
     with state._lock:
@@ -366,6 +387,28 @@ def _sort_signals(signals: list[dict[str, Any]], primary: str, rank_on: bool) ->
     ), reverse=True)
 
 
+def afternoon_unaccepted_breakout(code: str, quote: dict[str, Any] | None) -> bool:
+    """过滤午后炸板且明显离开涨停位、没有承接的买入候选。"""
+    if not quote:
+        return False
+    stamp = str(quote.get("quote_time") or "")
+    if len(stamp) != 14 or not stamp.isdigit() or stamp[8:12] < "1300":
+        return False
+    try:
+        price = float(quote.get("price"))
+        high = float(quote.get("high"))
+        pre_close = float(quote.get("pre_close"))
+    except (TypeError, ValueError):
+        return False
+    if min(price, high, pre_close) <= 0:
+        return False
+    limit = ds.limit_price(code, pre_close)
+    touched = high >= limit * 0.995
+    still_sealed = price >= limit * 0.995
+    no_support = price <= high * 0.985
+    return touched and not still_sealed and no_support
+
+
 def _scan_one(code: str, name: str, rules: dict[str, Any],
               flows: dict[str, dict[str, float | str]],
               names: dict[str, str],
@@ -407,6 +450,10 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
         if res.get("hit"):
             hits.append((sname, res))
     if not hits:
+        return []
+
+    # 午后炸板后离开日高至少1.5%，当前又未回封，视为无承接；不进入买入推荐。
+    if afternoon_unaccepted_breakout(code, quote):
         return []
 
     # A杀过滤：近N个交易日内出现冲高跳水长上影的股票不碰

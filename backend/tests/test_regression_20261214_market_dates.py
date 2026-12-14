@@ -24,6 +24,40 @@ class MarketDateTest(unittest.TestCase):
         self.saved = {'snapshot': {'scan_date': '20261210'}, 'signals': [self.old]}
         self.stack.enter_context(patch.object(ms, 'last_scan_persisted', return_value=self.saved))
 
+    def test_afternoon_unaccepted_limitup_is_not_a_recommendation(self):
+        bad = {
+            'quote_time': '20261214140100', 'price': 10.82, 'high': 11.00, 'pre_close': 10.00,
+        }
+        self.assertTrue(ms.afternoon_unaccepted_breakout('000668', bad))
+
+        for quote in (
+            {**bad, 'quote_time': '20261214125900'},
+            {**bad, 'price': 10.95},
+            {**bad, 'high': 10.90},
+        ):
+            self.assertFalse(ms.afternoon_unaccepted_breakout('000668', quote))
+
+    def test_afternoon_unaccepted_breakout_is_removed_after_strategy_hit(self):
+        hist = pd.DataFrame({
+            'date': pd.bdate_range(end='2026-12-14', periods=40),
+            'open': 10.0, 'high': 10.0, 'low': 9.8, 'close': 10.0,
+            'volume': 100.0, 'pct_change': 0.0,
+        })
+        quote = {'quote_time': '20261214140100', 'price': 10.82, 'high': 11.0, 'pre_close': 10.0}
+        metrics = {'name': '测试', 'volume_ratio': 1.0, 'turnover': 4.0,
+                   'net_inflow': 0.0, 'inflow': 0.0, 'outflow': 0.0}
+        with patch.object(ds, 'stock_history', return_value=hist), \
+             patch.object(ms.mainwave, 'scan_indicators', return_value=hist), \
+             patch.object(ms.mainwave, '_strategy_wash_reversal', return_value={
+                 'hit': True, 'stage': 'trigger', 'reasons': ['测试命中'], 'strength': 1,
+             }), \
+             patch.object(ds, 'enrich_market_metrics', return_value=metrics):
+            self.assertEqual(ms._scan_one(
+                '000668', '测试', {}, {}, {'000668': '测试'},
+                {'涨停回调': False, '强势续攻': False, '洗盘反包': True},
+                {'rank_sort_enabled': False}, None, quote,
+            ), [])
+
     def test_monday_without_index_bar_and_preopen_cache(self):
         with patch.object(ds, 'find_function', return_value=(lambda **kw: pd.DataFrame(
                 {'date': ['2026-12-10', '2026-12-11']}), 'index')), patch.object(ds, 'datetime', wraps=datetime) as clock:

@@ -50,7 +50,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from . import datasource as ds
-from . import notifications, notifier
+from . import market_scan, notifications, notifier
 from .config import load_config
 
 STATE_DIR = Path(__file__).resolve().parents[1] / "data"
@@ -242,7 +242,7 @@ def strategy_candidates(hot: set[str] | None = None,
             continue
         if pct < 0 or pct >= PCT_BUY_MAX:           # 未封板 + 不追涨停附近（20cm 同口径）
             continue
-        if _sealed(q, code):
+        if _sealed(q, code) or market_scan.afternoon_unaccepted_breakout(code, q):
             continue
         if amt < MIN_AMOUNT:
             continue
@@ -458,12 +458,28 @@ def _trading() -> bool:
         return False
 
 
+def _blocked_buy_codes(trade_date: str) -> set[str]:
+    """持仓或当天已触发卖出提醒的股票，不再进入买入精选。"""
+    from . import sellwatch
+    day = str(trade_date).replace("-", "")[:8]
+    cfg = load_config()
+    codes = {str(code).zfill(6) for code in getattr(cfg, "holdings", [])}
+    codes.update(
+        str(s.get("code", "")).zfill(6)
+        for s in sellwatch.latest()
+        if str(s.get("date", "")).replace("-", "")[:8] == day and s.get("code")
+    )
+    return codes
+
+
 def compose(label: str) -> dict[str, Any] | None:
     """合成推荐结果（不推送）。返回 None 表示无可发内容。"""
     today = ds.effective_trading_date()["date"]
     today = today if "-" in today else f"{today[:4]}-{today[4:6]}-{today[6:8]}"
+    blocked_codes = _blocked_buy_codes(today)
     hot, yzt = hot_board_codes(), yesterday_zt_streaks()
-    strat = strategy_candidates(hot=hot, yzt=yzt)
+    strat = [s for s in strategy_candidates(hot=hot, yzt=yzt)
+             if str(s.get("code", "")).zfill(6) not in blocked_codes]
     picked = strat[:TAILPICK_N]
     tech_note = ""
     if len(picked) < TAILPICK_N:
@@ -471,13 +487,13 @@ def compose(label: str) -> dict[str, Any] | None:
         # 用户要更多标的自行筛选；但绝不把负期望档包装成买入建议。
         filled: list[str] = []
         tech_total = 0
-        for lo, hi, label in TECH_BANDS:
+        for lo, hi, band in TECH_BANDS:
             need = TAILPICK_N - len(picked)
             if need <= 0:
                 break
             tech = technical_candidates(
-                exclude={x["code"] for x in picked}, hot=hot, yzt=yzt,
-                bands=((lo, hi, label),), limit=max(need, 24))
+                exclude=blocked_codes | {x["code"] for x in picked}, hot=hot, yzt=yzt,
+                bands=((lo, hi, band),), limit=max(need, 24))
             # 全市场榜只做初筛，发信前按带时间的行情复核档位与成交额。
             quotes = ds.fresh_quote_map([x["code"] for x in tech], today)
             added = []
@@ -488,6 +504,8 @@ def compose(label: str) -> dict[str, Any] | None:
                 amount_yi = round(q["amount"] / 1e8, 2)
                 if _is_weak_mao(x["code"], q["change_pct"], amount_yi) or _sealed(q, x["code"]):
                     continue
+                if market_scan.afternoon_unaccepted_breakout(x["code"], q):
+                    continue
                 added.append({**x, "price": q["price"], "pct": q["change_pct"], "amount_yi": amount_yi,
                               "vr": q.get("volume_ratio"), "turnover": q.get("turnover"), "quote_time": q["quote_time"]})
                 if len(added) == need:
@@ -496,7 +514,7 @@ def compose(label: str) -> dict[str, Any] | None:
                 continue
             picked += added
             tech_total += len(added)
-            filled.append(f"{label}档{len(added)}只")
+            filled.append(f"{band}档{len(added)}只")
         if filled:
             tech_note = (f"\n（其中 {tech_total} 只为技术补位：{'/'.join(filled)}；"
                          "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望，仅作观察）")
@@ -597,7 +615,16 @@ def push(label: str = "尾盘") -> dict[str, Any]:
         body += "\n\n【ETF·临界观察】" + "".join(f"\n{l}" for l in near_lines)
     if not (buy_lines or dip_lines or rev_lines or near_lines):
         body += "\n\n【ETF】池内暂无可买入/抄底建议。"
-    body += "\n\n尾盘买入≈收盘价成交；试错日仓位按 1/4 执行；ETF 确认口径以 15:20 收盘复核为准；不构成投资建议。"
+    if stocks:
+        snap, _ = market_scan.current_scan(r['date'].replace('-', ''), market_scan.effective_config())
+        ign = snap.get('ignition') or {}
+        tier = {'probe': '试错档', 'full': '全仓档'}.get(ign.get('size_tier'), '档位未知')
+        if snap['running'] or not snap['last_scan'] or snap['outcome'] not in ('complete', 'paused'):
+            body += "\n\n【广度档位】暂无有效扫描"
+        else:
+            paused = '，策略暂停开新仓' if snap['outcome'] == 'paused' else ''
+            body += f"\n\n【广度档位】{snap['last_scan'][11:19]} 全市场扫描 · {tier}{paused}"
+    body += "\n\n尾盘买入≈收盘价成交；ETF 确认口径以 15:20 收盘复核为准；不构成投资建议。"
 
     try:
         notifications.add(title, body, [], kind="market")
@@ -639,7 +666,11 @@ def latest(date: str | None = None) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        result = json.loads(p.read_text(encoding="utf-8"))
+        sell_codes = _blocked_buy_codes(result.get("date") or date)
+        result["stocks"] = [s for s in result.get("stocks", [])
+                            if str(s.get("code", "")).zfill(6) not in sell_codes]
+        return result
     except Exception:  # noqa: BLE001
         return None
 
