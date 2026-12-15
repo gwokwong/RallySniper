@@ -171,6 +171,19 @@ def _intraday_wzq_job() -> None:
         print(f"[scheduler] 盘中弱转强失败: {exc}")
 
 
+def _dip_watch_job() -> None:
+    """水下低吸：白名单内水下/0轴+量比≥2.5+站上分时均价线→提醒（第29节回测依据）。"""
+    try:
+        from . import dipwatch
+        r = dipwatch.poll()
+        if r.get("alerts"):
+            print(f"[scheduler] 水下低吸: 提醒 {len(r['alerts'])} 只")
+        elif not r.get("success", True):
+            print(f"[scheduler] 水下低吸: {r.get('reason')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 水下低吸失败: {exc}")
+
+
 def _tdx_job() -> None:
     """通达信指标日K预警（收盘后）：等K线刷新完成后扫描当日信号，合并一封邮件。"""
     try:
@@ -1528,6 +1541,12 @@ def start() -> dict[str, Any]:
                 trigger=IntervalTrigger(seconds=45, timezone="Asia/Shanghai"),
                 id="intraday_wzq", max_instances=1, coalesce=True,
             )
+        if cfg.scan.dip_watch_enabled:
+            _scheduler.add_job(
+                _dip_watch_job,
+                trigger=IntervalTrigger(seconds=60, timezone="Asia/Shanghai"),
+                id="dip_watch", max_instances=1, coalesce=True,
+            )
         wm_h, wm_m = cfg.scan.war_map_time.split(":")
         _scheduler.add_job(
             _war_map_job,
@@ -1820,6 +1839,14 @@ def refresh() -> dict[str, Any]:
                 _intraday_wzq_job,
                 trigger=IntervalTrigger(seconds=45, timezone="Asia/Shanghai"),
                 id="intraday_wzq", max_instances=1, coalesce=True,
+            )
+        if _scheduler.get_job("dip_watch"):
+            _scheduler.remove_job("dip_watch")
+        if cfg.scan.dip_watch_enabled:
+            _scheduler.add_job(
+                _dip_watch_job,
+                trigger=IntervalTrigger(seconds=60, timezone="Asia/Shanghai"),
+                id="dip_watch", max_instances=1, coalesce=True,
             )
         if _scheduler.get_job("war_map"):
             _scheduler.remove_job("war_map")

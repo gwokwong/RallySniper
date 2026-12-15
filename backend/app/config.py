@@ -187,6 +187,8 @@ class ScanConfig(BaseModel):
                                                   "秒级tick需websocket数据源")
     intraday_wzq_enabled: bool = Field(default=True,
                                       description="盘中弱转强：仅昨日连板断板/炸板，今日先弱后收复、放量突破并持续确认；买入候选提醒，规则待验证，不自动下单")
+    dip_watch_enabled: bool = Field(default=True,
+                                    description="水下低吸提醒：白名单(近10日涨停∪断板∪持仓)内，现价-2%~+1.5%且量比≥2.5且站上分时均价线→提醒；依据5年320万样本消融(水下+爆量+3.65%/73%)，不自动下单")
     war_map_time: str = Field(default="09:25", description="盘前作战地图发送时点(HH:MM)：候选名单+生命线+昨日情绪背景")
     lunch_review_time: str = Field(default="11:35", description="午盘复盘发送时点(HH:MM)：上午板块红绿榜+点火读数+候选异动+持仓快照+午后展望")
     sentiment_panel_time: str = Field(default="15:18", description="市场情绪面板计算发送时点(HH:MM)：收盘后统计赚钱效应/连板高度/炸板率并归档")
