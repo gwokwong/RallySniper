@@ -295,12 +295,21 @@ def poll_fast() -> dict[str, Any]:
             continue
         alerted.add(f"{code}:rev")
         day_alerts += 1
+        # 分歧强承接：盘中破开盘价后收回——回测 141 笔 75.9%/+5.48%，升级为核心买入标准
+        #（2026-12-16：从标注级升级，强承接警报置顶并附执行指引）
+        op_ = q.get("open")
+        low_ = q.get("low")
+        absorb = bool(op_ and low_ and float(low_) < float(op_) <= price)
         new.append({"code": code, "name": str(q.get("name") or code),
-                    "pattern": "洗盘反包·进行中", "price": round(price, 2),
-                    "pct": round(pct, 2),
+                    "pattern": ("洗盘反包·强承接⭐核心买点" if absorb else "洗盘反包·进行中"),
+                    "price": round(price, 2), "pct": round(pct, 2), "absorb": absorb,
                     "vr": round(float(q["volume_ratio"]), 2) if q.get("volume_ratio") else None,
                     "detail": (f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"
-                               f"（生命线={support or wash_close:.8g}，跌破即形态失败）")})
+                               f"（生命线={support or wash_close:.8g}，跌破即形态失败）"
+                               + ("；⭐盘中破开盘后收回=分歧强承接（回测141笔75.9%/+5.48%）——"
+                                  "收回确认即可小仓介入，收盘脱离开盘价≥3%为质量确认，跌破生命线即放弃"
+                                  if absorb else ""))})
+    new.sort(key=lambda x: (not x.get("absorb"),))  # 强承接置顶
     if new:
         title = f"【盘中快车道】{now_hm} {len(new)} 只异动（反包/接力/连板）"
         body = ("触发时间：" + now_hm + "\n" +

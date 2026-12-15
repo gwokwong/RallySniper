@@ -442,6 +442,23 @@ def _pct_str(v: Any) -> str:
     return "--" if (math.isnan(f) or math.isinf(f)) else (f"{round(f, 2):g}")
 
 
+def _holdings_digest_job(label: str) -> None:
+    """持仓与昨日提醒汇总（11:20 早盘 / 14:45 尾盘）：手持清单式复核邮件。
+
+    独立通道不与其他提醒合并；内容=持仓卖出风控摘要 + 上一交易日提醒复盘
+    （尾盘版另附今日已触发提醒）。开关 scan.holdings_digest_enabled。
+    """
+    try:
+        if ds.market_status()["status"] not in ("trading", "lunch"):
+            return
+        from . import holdingsdigest
+        r = holdingsdigest.push_digest(label)
+        if r.get("success"):
+            print(f"[scheduler] 持仓汇总({label}): 持仓{r.get('n_hold')} 昨提醒{r.get('n_prev')} 今提醒{r.get('n_today')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 持仓汇总({label})失败: {exc}")
+
+
 def _lanban_evening_job() -> None:
     """盘后烂板接力候选（15:25）：等收盘数据刷新完成后发送次日接力名单+接力确认价。"""
     try:
@@ -1439,6 +1456,17 @@ def start() -> dict[str, Any]:
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
         )
+        if getattr(cfg.scan, "holdings_digest_enabled", True):
+            _scheduler.add_job(
+                _holdings_digest_job, args=["早盘"],
+                trigger=CronTrigger(hour=11, minute=20, timezone="Asia/Shanghai"),
+                id="holdings_digest_am", max_instances=1, coalesce=True,
+            )
+            _scheduler.add_job(
+                _holdings_digest_job, args=["尾盘"],
+                trigger=CronTrigger(hour=14, minute=45, timezone="Asia/Shanghai"),
+                id="holdings_digest_pm", max_instances=1, coalesce=True,
+            )
         if getattr(cfg.scan, "tailpick_enabled", True):
             tp_h, tp_m = cfg.scan.tailpick_time.split(":")
             _scheduler.add_job(
@@ -1699,6 +1727,20 @@ def refresh() -> dict[str, Any]:
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
         )
+        if getattr(cfg.scan, "holdings_digest_enabled", True):
+            for jid in ("holdings_digest_am", "holdings_digest_pm"):
+                if _scheduler.get_job(jid):
+                    _scheduler.remove_job(jid)
+            _scheduler.add_job(
+                _holdings_digest_job, args=["早盘"],
+                trigger=CronTrigger(hour=11, minute=20, timezone="Asia/Shanghai"),
+                id="holdings_digest_am", max_instances=1, coalesce=True,
+            )
+            _scheduler.add_job(
+                _holdings_digest_job, args=["尾盘"],
+                trigger=CronTrigger(hour=14, minute=45, timezone="Asia/Shanghai"),
+                id="holdings_digest_pm", max_instances=1, coalesce=True,
+            )
         if getattr(cfg.scan, "tailpick_enabled", True):
             if _scheduler.get_job("tailpick"):
                 _scheduler.remove_job("tailpick")

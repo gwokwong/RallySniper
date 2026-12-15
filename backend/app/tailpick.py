@@ -537,7 +537,28 @@ def compose(label: str) -> dict[str, Any] | None:
             return None
         tech_note = ""
     return {"date": today, "label": label, "stocks": picked,
+            "n_strat": len([s for s in picked if s["pool"] == "strategy"]),
+            "n_tech": len([s for s in picked if s["pool"] != "strategy"]),
             "tech_note": tech_note, "etf": etf, "etf_pre": pre}
+
+
+def _stock_line(s: dict[str, Any]) -> str:
+    """单只候选行（策略命中与技术补位共用）。"""
+    lead = ""
+    if s.get("hot_board"):
+        lead += "·热门题材"
+    ys = s.get("yzt_streak")
+    if ys:
+        lead += f"·昨日{'%d连板' % ys if ys >= 2 else '涨停'}分歧"
+    stamp = s.get("quote_time")
+    when = f"{stamp[8:10]}:{stamp[10:12]}:{stamp[12:]} " if stamp else ""
+    band_tag = "" if s["pool"] == "strategy" else f"·{s.get('band', '核心')}档"
+    return (f"\n- {s['name']}({s['code']}) {when}扫描价 {s['price']}（{s['pct']:+.2f}%）"
+            f"｜信号 {s['signal']}"
+            + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
+            + f"｜成交额 {s['amount_yi']}亿"
+            + (f"｜量比 {s['vr']:.1f}" if s.get("vr") else "")
+            + lead + band_tag)
 
 
 def push(label: str = "尾盘") -> dict[str, Any]:
@@ -589,29 +610,23 @@ def push(label: str = "尾盘") -> dict[str, Any]:
     near_lines = [f"- {n}({c}) {p:.3f}｜中轨{m:.3f}/上轨{u:.3f}（±0.5% 临界，收盘定方向）"
                   for c, n, p, m, u in pre_near.values()]
 
-    title = (f"【{label}优选 {r['date']}】个股 {len(stocks)} 只 / "
+    title = (f"【{label}优选 {r['date']}】个股 策略{r.get('n_strat', len(stocks))}"
+             f"+补位{r.get('n_tech', 0)} 只 / "
              f"ETF 买 {len(buy_lines)} 抄底 {len(dip_lines)} "
              f"复核 {len(rev_lines)} 临界 {len(near_lines)}")
     body = ""
     if stocks:
-        body += f"\n【个股优选（最多 {TAILPICK_N} 只）】{r['tech_note']}"
-        for s in stocks:
-            pool_tag = "" if s["pool"] == "strategy" else f"·技术补位({s.get('band', '核心')}档)"
-            lead = ""
-            if s.get("hot_board"):
-                lead += "·热门题材"
-            ys = s.get("yzt_streak")
-            if ys:
-                lead += f"·昨日{'%d连板' % ys if ys >= 2 else '涨停'}分歧"
-            stamp = s.get("quote_time")
-            when = f"{stamp[8:10]}:{stamp[10:12]}:{stamp[12:]} " if stamp else ""
-            body += (f"\n- {s['name']}({s['code']}) {when}扫描价 {s['price']}（{s['pct']:+.2f}%）"
-                     f"｜信号 {s['signal']}"
-                     + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
-                     + f"｜成交额 {s['amount_yi']}亿"
-                     + (f"｜量比 {s['vr']:.1f}" if s.get("vr") else "")
-                     + lead + pool_tag)
-        body += "\n\n回测警示：裸涨幅档尾盘买入为负期望，以上以策略命中为主；信号收盘确认、次日执行。"
+        strat_list = [s for s in stocks if s["pool"] == "strategy"]
+        tech_list = [s for s in stocks if s["pool"] != "strategy"]
+        body += f"\n【个股·策略命中 {len(strat_list)} 只】正期望来源，可小仓试错"
+        for s in strat_list:
+            body += _stock_line(s)
+        if tech_list:
+            body += (f"\n\n【个股·技术补位 {len(tech_list)} 只（仅观察，非买入建议）】"
+                     "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望")
+            for s in tech_list:
+                body += _stock_line(s)
+        body += "\n\n回测警示：裸涨幅档尾盘买入为负期望，以策略命中为主；信号收盘确认、次日执行。"
 
     if buy_lines:
         body += "\n\n【ETF·可买入】" + "".join(f"\n{l}" for l in buy_lines)

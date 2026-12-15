@@ -897,14 +897,17 @@ def analyze_stock(code: str, strategy_rules: dict[str, Any],
             if bits:
                 out[-1]["reasons"] = list(out[-1]["reasons"]) + [
                     "启动前波动已收缩（" + "，".join(bits) + "）"]
-        # 分歧强承接标注（洗盘反包专属）：盘中破开盘价后收回——回测该组更强，仅标注不改判定
+        # 分歧强承接（洗盘反包专属）：盘中破开盘价后收回——回测 141 笔 75.9%/+5.48%
+        #（2026-12-16 用户定为核心买入标准：加权置顶 + 文案升级为核心买点）
         if stage == "trigger" and sname == "洗盘反包" and absorb_note_enabled:
             try:
                 lo, op_ = float(cur["low"]), float(cur["open"])
                 if lo < op_ <= float(cur["close"]):
                     out[-1]["readings"]["absorb"] = True
                     out[-1]["reasons"] = list(out[-1]["reasons"]) + [
-                        "分歧强承接（盘中破开盘后快速收回，强势洗盘特征）"]
+                        "⭐分歧强承接·核心买点（盘中破开盘后快速收回，回测141笔75.9%/+5.48%；"
+                        "收盘脱离开盘价≥3%为质量确认，跌破生命线即放弃）"]
+                    out[-1]["strength"] = round(float(out[-1].get("strength") or 0) + 30, 1)
             except (KeyError, TypeError, ValueError):
                 pass
     out.sort(key=lambda x: x["strength"], reverse=True)
