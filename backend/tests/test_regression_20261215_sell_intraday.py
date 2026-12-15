@@ -238,13 +238,15 @@ class IntradayAlerts(unittest.TestCase):
         self.assertIn('风险升级·日内下跌', scheduler.notifier.build_email_html(title, body, rows))
 
     def test_positive_pullback_preview_and_upgrade(self):
-        self.q.update(high=11., price=10.67, open=10.9)
+        # high=10.6（非触板，涨停价 11.0）：普通冲高回落仍走预警/升级路径；
+        # 触板回落场景见 20261216_limit_protection 回归。
+        self.q.update(high=10.6, price=10.27, open=10.4)
         self.assertEqual(sw.scan(preview=True)['signals'][0]['strategy'], '冲高回落')
         self.assertFalse(sw.state.sent_keys)
         scheduler.run_sell_alert('intraday')
-        self.assertIn('11.00', self.mail.call_args.args[2])
+        self.assertIn('10.60', self.mail.call_args.args[2])
         self.assertEqual(len(sw.latest()), 1)
-        self.q['price'] = 10.45
+        self.q['price'] = 10.05
         scheduler.run_sell_alert('intraday')
         self.assertIn('升级', self.mail.call_args.args[1])
         self.assertEqual(self.mail.call_count, 2)

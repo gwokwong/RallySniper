@@ -157,8 +157,13 @@ def _limit_close_break(code: str, name: str, q: dict, hist: pd.DataFrame, mode: 
         level = "确认"
         reasons = [f"14:45 复核，现价 {price:.2f} {reason}，触发持仓纪律卡的减仓/离场条件"]
     elif price >= line:
-        level = "预警"
-        reasons = [f"盘中最低 {check_price:.2f} {reason}，跌破后收回，现价 {price:.2f}，待14:45复核"]
+        # 2026-12-16 降级：盘中跌破后已收回中点上方=回踩洗盘形态（贝岭 12-08 盘中
+        # 杀到 20.26 破中点 20.73、收盘收回 22.83，随后 12-15 涨停——原「预警」会把
+        # 用户在主升浪洗盘段吓出局）。观察级走【持仓观察】通道；14:45 复核仍低于
+        # 中点才恢复预警/确认，纪律不变。
+        level = "观察"
+        reasons = [f"盘中最低 {check_price:.2f} {reason}，跌破后收回，现价 {price:.2f}",
+                   "回踩涨停日中点后收回属洗盘形态；14:45 复核若仍低于中点将升级"]
     else:
         ma10 = (hist["close"].tail(9).astype(float).sum(skipna=False) + price) / 10
         watch = vr is not None and 0 < vr < 1 and price >= ma10
@@ -266,6 +271,16 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
     # 2) 20日线：盘中触碰预警；尾盘两条通道取并集
     #    严格通道：今日+昨日均有效跌破且五日斜率向下（适合趋势走坏）；
     #    快速通道：单日有效跌破 MA20 超 fast_break_pct 且收阴线（适合快速杀跌，不必等斜率转负）。
+    # 涨停/大阳日豁免（2026-12-16）：封板或涨幅≥7% 的大阳日不执行趋势破位离场——
+    #   下降趋势中的低位首板/准首板（贝岭 11-27 +9.78% 大阳即触发本通道确认）与
+    #   弱转强点火日正是买入侧核心场景，同日喊「按纪律离场」自相矛盾；只降级一天，
+    #   次日仍破位由本通道或 MA10 连续通道继续确认。
+    sealed_or_big_up = False
+    try:
+        lp = ds.limit_price(code, prev_close) if prev_close > 0 else 0.0
+        sealed_or_big_up = bool(lp and cur >= lp - 1e-6) or bool(pct is not None and pct >= 7.0)
+    except Exception:  # noqa: BLE001
+        sealed_or_big_up = bool(pct is not None and pct >= 7.0)
     ma20_hit = ma20 > 0 and cur < ma20 * (1 - buffer)
     ma20_prev_hit = ma20_prev > 0 and prev_close < ma20_prev * (1 - buffer)
     strict_break = bool(ma20_hit and ma20_prev_hit and slope <= slope_limit)
@@ -276,6 +291,7 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
         ma_hit = strict_break or fast_break
     else:
         ma_hit = bool((ma20 > 0 and (cur < ma20 or low_now < ma20 * 0.995)) or ma20_hit)
+    skip_confirm = bool(mode == "confirm" and sealed_or_big_up)
     if ma_hit:
         reasons = [
             f"MA20={ma20:.2f}，现价{cur:.2f}" + (f"（跌破{buffer * 100:g}%缓冲）" if ma20_hit else "（盘中触碰）"),
@@ -283,13 +299,17 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
         ]
         if mode == "confirm":
             if fast_break and not strict_break:
-                reasons += [f"快速破位：单日跌破MA20超{fast_pct * 100:g}%且收阴", "尾盘确认，按纪律执行"]
+                reasons.append(f"快速破位：单日跌破MA20超{fast_pct * 100:g}%且收阴")
             else:
-                reasons += ["昨日亦有效跌破MA20", "尾盘确认，按纪律执行"]
+                reasons.append("昨日亦有效跌破MA20")
+            if skip_confirm:
+                reasons.append("当日涨停/涨幅≥7%大阳，趋势破位暂缓确认——涨停日不执行离场，次日复盘再定")
+            else:
+                reasons.append("尾盘确认，按纪律执行")
         else:
             reasons.append("盘中预警，需尾盘确认")
         out.append({**common, "strategy": "20日线破位",
-                    "level": "确认" if mode == "confirm" else "预警",
+                    "level": "确认" if (mode == "confirm" and not skip_confirm) else "预警",
                     "reasons": reasons})
 
     # 3) 盘中急跌由报价通道独立检查，尾盘保留缩量跌停和 MA10 确认。
@@ -354,10 +374,17 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
                 break
         if consec >= ma10_consec_n:
             reasons = [f"连续{consec}个交易日低于MA10({ma10:.2f})，趋势转弱"]
-            reasons.append("尾盘确认，按纪律执行" if mode == "confirm" else "今日按盘中价暂计，待尾盘确认")
-            out.append({**common, "strategy": "MA10连续破位",
-                        "level": "确认" if mode == "confirm" else "预警",
-                        "reasons": reasons})
+            # 涨停/大阳日豁免（2026-12-16，同 20日线通道）：弱转强点火日不执行离场，
+            # 次日仍破位再确认。
+            if mode == "confirm" and sealed_or_big_up:
+                reasons.append("当日涨停/涨幅≥7%大阳，暂缓确认——涨停日不执行离场，次日复盘再定")
+                out.append({**common, "strategy": "MA10连续破位",
+                            "level": "预警", "reasons": reasons})
+            else:
+                reasons.append("尾盘确认，按纪律执行" if mode == "confirm" else "今日按盘中价暂计，待尾盘确认")
+                out.append({**common, "strategy": "MA10连续破位",
+                            "level": "确认" if mode == "confirm" else "预警",
+                            "reasons": reasons})
 
     # 5) 首板后第4次回踩MA10（第5通道）：涨停后每次回踩MA10附近均视为一次考验，
     #    第4次说明主力反复护盘已到极限。从30日内最近涨停日起算，
@@ -544,12 +571,36 @@ def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float 
     elif rules.price_alert_enabled and drop >= warn:
         add("日内下跌", 2 if drop >= escalate else 1, f"昨收 {pre:.2f}，现价 {cur:.2f}，下跌 {drop:.2f}%")
     high = _f(q.get("high"))
+    # 触板判定（2026-12-16）：日内高点触及涨停价的强势票，冲板→炸板震荡→再回封
+    # 是主升浪常态（贝岭 12-04 二板、洗盘反包买点均属此类），普通「冲高回落」预警
+    # 会在回封前把用户吓出局（用户明确：不希望错过贝岭式涨停）。
+    limit_px = None
+    try:
+        limit_px = ds.limit_price(code, pre)
+    except Exception:  # noqa: BLE001
+        limit_px = None
+    touched_limit = bool(limit_px and high and high >= limit_px * 0.999)
     if (rules.price_alert_enabled and high and cur <= high < float("inf")
             and round((high / pre - 1) * 100, 2) >= warn):
         pullback = round((1 - cur / high) * 100, 2)
         if pullback >= warn:
-            add("冲高回落", 2 if pullback >= escalate else 1,
-                f"日内高点 {high:.2f}，现价 {cur:.2f}，回落 {pullback:.2f}%，较昨收 {q['change_pct']:+.2f}%")
+            if touched_limit and cur >= pre:
+                # 触板后回落但仍红盘：降为观察级（走【持仓观察】通道，不占卖出推送），
+                # 翻绿或急跌再由其余通道升级。
+                alerts.append({
+                    "code": code, "name": name, "price": cur, "change_pct": q["change_pct"],
+                    "volume_ratio": _f(q.get("volume_ratio")), "quote_time": stamp,
+                    "date": f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}", "time": f"{stamp[8:10]}:{stamp[10:12]}",
+                    "level": "观察", "strategy": "触板回落观察",
+                    "reasons": [
+                        f"盘中触及涨停价 {limit_px:.2f} 后回落 {pullback:.2f}%，较昨收 {q['change_pct']:+.2f}%（仍红盘）",
+                        "冲板震荡常见形态，观察能否回封；翻绿或急跌再升级",
+                    ],
+                })
+            else:
+                add("冲高回落", 2 if pullback >= escalate else 1,
+                    f"日内高点 {high:.2f}" + ("（触涨停板）" if touched_limit else "")
+                    + f"，现价 {cur:.2f}，回落 {pullback:.2f}%，较昨收 {q['change_pct']:+.2f}%")
     return alerts
 
 
