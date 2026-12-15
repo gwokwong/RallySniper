@@ -319,6 +319,8 @@ def poll():
                 item.update(quote_ok=False, note="当前筛选配置已排除此标的")
                 continue
             item["quote_ok"] = True
+            item["turnover"] = _num(quotes[item["code"]].get("turnover"))
+            item["volume_ratio"] = _num(quotes[item["code"]].get("volume_ratio"))
             old = item["stage"]
             _advance(item, sample, gate)
             event = {"code": item["code"], "sample": sample, "stage": item["stage"],

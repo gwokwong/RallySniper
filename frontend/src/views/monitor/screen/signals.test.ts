@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   activeBuyItems,
+  scanDue,
+  liveEntries,
   breadthLabel,
   holdingRows,
   normalizeDate,
@@ -225,4 +227,32 @@ test('chart uses the selected scan price and recomputes the last MA20 without mu
   assert.equal(live.length, 60)
   assert.deepEqual(live.at(-1), { date: '2026-12-14', close: 11, ma20: 10.05 })
   assert.equal(chartAtScan(friday.slice(0, -1), monday, '20261211').at(-1)?.close, 10)
+})
+
+test('automatic scan follows configured interval and continuous trading hours', () => {
+  assert.equal(scanDue(market, 0, 0, 300), true)
+  assert.equal(scanDue(market, 0, 299999, 300), false)
+  assert.equal(scanDue(market, 0, 300000, 300), true)
+  assert.equal(scanDue(market, 0, 120000, 120), true)
+  assert.equal(scanDue({ ...market, status: 'lunch' }, 0, 0, 300), false)
+  assert.equal(scanDue({ ...market, time: '14:56:58' }, 3000, 0, 300), false)
+  assert.equal(scanDue({ ...market, time: '11:29:58' }, 3000, 0, 300), false)
+  assert.equal(scanDue(null, 0, 0, 300), false)
+})
+
+test('live entry levels exclude stale, sealed and unconfirmed signals', () => {
+  const item = { ...demoSignals[0], quote_time: '20261211103610', sealed: false, defense: 10 }
+  assert.deepEqual(liveEntries([item], market, 0), [item])
+  for (const row of [
+    { ...item, sealed: true },
+    { ...item, stage: 'watch' },
+    { ...item, quote_time: '20261211103000' },
+    { ...item, quote_time: '20261211103700' },
+    { ...item, quote_time: '20261210103610' },
+    { ...item, defense: undefined }
+  ]) {
+    assert.deepEqual(liveEntries([row], market, 0), [])
+  }
+  assert.deepEqual(liveEntries([item], { ...market, status: 'lunch' }, 0), [])
+  assert.deepEqual(liveEntries([item], market, 71000), [])
 })

@@ -181,6 +181,9 @@ onUnmounted(() => {
           生命线 <b>{{ p.levels.life_line }}</b>｜软止损 <b>{{ p.levels.soft_stop }}</b>｜硬止损 <b>{{ p.levels.hard_stop }}</b>
           ｜MA10 {{ p.levels.ma10 }}｜MA20 {{ p.levels.ma20 }}｜第一压力 <b class="text-red-600">{{ p.levels.resist }}</b>
         </div>
+        <p v-if="status.structures?.[p.code]" class="text-xs text-gray-600 mb-1">
+          <b>形态复核</b> {{ status.structures[p.code] }}
+        </p>
         <ul class="text-xs text-gray-500 list-disc pl-4 m-0">
           <li v-for="(rl, i) in p.rules" :key="i">{{ rl }}</li>
         </ul>
@@ -199,6 +202,9 @@ onUnmounted(() => {
             <template v-if="status.enabled && status.rules?.price_alert_enabled">每分钟检查持仓报价，</template>
             每 {{ status.rules?.intraday_interval_minutes || 5 }} 分钟检查量价和均线，
             {{ status.rules?.confirm_time || '14:50' }} 尾盘确认。
+            <template v-if="status.times?.[2]">
+              {{ status.times[2] }} 按实时价复核，昨收守住而现价跌破涨停确认价时连续提醒 {{ status.rules.notify_times }} 次。
+            </template>
           </p>
           <p v-if="syncFailed" class="text-sm text-red-600">提醒同步失败，当前显示上次结果</p>
           <p v-else-if="status.enabled && status.last_price_check" class="text-xs text-gray-500">
@@ -361,7 +367,7 @@ onUnmounted(() => {
         </ElTableColumn>
       </ElTable>
       <p class="text-xs text-gray-400 mt-3">
-        预警为盘中触碰或量能异常，确认按尾盘近收盘价与连续2日口径；是否执行请自行判断，系统不做自动交易。
+        形态复核使用此前交易日的高点和支撑，盘中暂越需等收盘确认。形态仅供参考，不改变卖出纪律，系统不做自动交易。
         <br />
         「主力资金」为东财真实大单口径（超大单净＋大单净），「主力浮盈/被套」＝现价相对主力 20 日成本。
         同一个流出方向，主力浮盈时是<b>兑现</b>、被套时是<b>割肉</b>，含义完全不同 ——

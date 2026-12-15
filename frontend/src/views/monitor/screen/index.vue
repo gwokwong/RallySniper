@@ -31,6 +31,7 @@
     type HoldingQuote,
     type IgnitionStatus,
     type ScanSnapshot,
+    type ScreenFilter,
     type ScreenKline,
     type SellStatus,
     type TdxSnapshot
@@ -55,6 +56,8 @@
   } from './demo'
   import {
     activeBuyItems,
+    liveEntries,
+    scanDue,
     breadthLabel,
     holdingRows,
     normalizeDate,
@@ -74,6 +77,27 @@
   const autoRefresh = ref(true)
   const loading = ref(false)
   const scanning = ref(false)
+  const scanInterval = ref(0)
+  const marketFilter = ref<ScreenFilter>()
+  let scanStarted = 0
+  const intervalLabel = computed(() =>
+    scanInterval.value % 60 ? scanInterval.value + ' 秒' : scanInterval.value / 60 + ' 分钟'
+  )
+  const filterLabel = computed(() => {
+    const f = marketFilter.value
+    if (!f) return ''
+    const boards = [f.main_board && '主板', f.cyb && '创业板', f.kcb && '科创板', f.bj && '北交所']
+    return [
+      boards.filter(Boolean).join('/') || '未选板块',
+      !f.include_st && '排除 ST',
+      f.min_price && '最低 ' + f.min_price + ' 元',
+      f.max_price && '最高 ' + f.max_price + ' 元',
+      f.turnover_max && '换手≤' + f.turnover_max + '%',
+      f.vp_combo_filter_enabled && '量价过滤'
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  })
   const fullscreen = ref(false)
   const now = ref(Date.now())
   const lastSync = ref(0)
@@ -204,7 +228,9 @@
   const mood = computed(() =>
     demo.value
       ? demoSentiment
-      : closeDate.value && normalizeDate(sentiment.value?.date) === closeDate.value
+      : closeDate.value &&
+          sentiment.value?.factors &&
+          normalizeDate(sentiment.value.date) === closeDate.value
         ? sentiment.value
         : null
   )
@@ -229,6 +255,23 @@
             Math.max(0, now.value - marketSyncedAt.value)
           )
   )
+  const entries = computed(() => {
+    if (
+      demo.value ||
+      warnings.value ||
+      (ignition.value?.state?.collapsed &&
+        normalizeDate(ignition.value.state.date) === market.value?.date)
+    )
+      return []
+    const excluded = new Set(
+      [...holdingData.value, ...sellData.value, ...buyItems.value].map((s) => s.code)
+    )
+    return liveEntries(
+      marketSignals.value,
+      market.value,
+      Math.max(0, now.value - marketSyncedAt.value)
+    ).filter((s) => !excluded.has(s.code))
+  })
   const syncLabel = computed(() =>
     demo.value
       ? 'DEMO / 示例数据'
@@ -423,10 +466,13 @@
     }
     await Promise.allSettled([
       source('市场状态', screenApi.market, (d) => {
+        if (market.value?.status !== d.status || market.value?.date !== d.date) scanStarted = 0
         market.value = d
         marketSyncedAt.value = Date.now()
       }),
       source('全市场扫描', screenApi.scan, (d) => {
+        scanInterval.value = d.interval_seconds || 0
+        marketFilter.value = d.market_filter
         snapshot.value = d.snapshot
         strategies.value = d.strategies || []
         mode.value = d.run_mode
@@ -451,7 +497,7 @@
         intraday.value = d
       }),
       source('情绪周期', screenApi.sentiment, (d) => {
-        sentiment.value = d?.factors ? d : null
+        sentiment.value = d?.factors || d?.error ? d : null
       }),
       source('通达信指标', screenApi.tdx, (d) => {
         tdx.value = d
@@ -471,10 +517,37 @@
       )
     loading.value = false
     const finished = Date.now()
-    nextRefresh = finished + refreshDelay(market.value, finished - marketSyncedAt.value)
+    nextRefresh =
+      finished +
+      (market.value ? refreshDelay(market.value, finished - marketSyncedAt.value) : 30000)
     if (refreshAfterScan) {
       refreshAfterScan = false
       load()
+    } else autoScan()
+  }
+  function autoScan() {
+    if (
+      disposed ||
+      document.hidden ||
+      demo.value ||
+      !autoRefresh.value ||
+      loading.value ||
+      scanRunning.value ||
+      !scanInterval.value ||
+      !strategies.value.length
+    )
+      return
+    const elapsed = Date.now() - marketSyncedAt.value
+    if (elapsed > 60000) return
+    if (
+      scanDue(
+        market.value,
+        elapsed,
+        scanStarted ? Math.max(1, Date.now() - scanStarted) : 0,
+        scanInterval.value
+      )
+    ) {
+      runScan(true)
     }
   }
   // 信号接口可能回退到落盘快照，扫描进度单独从内存状态读取。
@@ -484,7 +557,7 @@
     checkingProgress = true
     nextProgress = Date.now() + 3000
     try {
-      const { scan } = await screenApi.progress()
+      const { scan } = await screenApi.progress(trading.value)
       if (disposed || !scanRunning.value || loading.value) return
       if (scan.running) snapshot.value = scan
       else if (!scanning.value) await load()
@@ -494,27 +567,29 @@
       checkingProgress = false
     }
   }
-  async function runScan() {
+  async function runScan(automatic = false) {
     if (scanRunning.value || demo.value || loading.value) return
     scanning.value = true
+    scanStarted = Date.now()
     log('已发起全市场扫描，等待引擎返回')
     try {
-      const result = await screenApi.runScan()
+      const result = await screenApi.runScan(trading.value)
       if (result.paused_by_ignition || result.paused_by_regime) {
         log(result.note || '策略暂停', 'amber')
-        ElMessage.info(result.note || '策略暂停')
+        if (!automatic) ElMessage.info(result.note || '策略暂停')
       } else if (result.success) {
         log('全市场扫描完成，正在同步候选信号')
-        ElMessage.success('扫描完成')
+        if (!automatic) ElMessage.success('扫描完成')
       } else {
         const reason = result.reason || result.error || '扫描未完成，请查看全市场机会页'
         log(reason, 'amber')
-        ElMessage.warning(reason)
+        if (!automatic) ElMessage.warning(reason)
       }
     } catch {
       log('扫描请求未完成，引擎可能仍在运行，请查看扫描状态', 'amber')
-      ElMessage.warning('扫描请求未完成，请查看扫描状态')
+      if (!automatic) ElMessage.warning('扫描请求未完成，请查看扫描状态')
     } finally {
+      if (Date.now() - scanStarted >= scanInterval.value * 1000) scanStarted = Date.now()
       scanning.value = false
       if (loading.value) refreshAfterScan = true
       else await load()
@@ -545,8 +620,15 @@
     selectedFilter.value = 'all'
     selectedKey.value = ''
     search.value = ''
-    if (!value) load()
+    if (!value) resumeScreen()
   })
+  function resumeScreen() {
+    if (!document.hidden && autoRefresh.value && !demo.value) {
+      scanStarted = 0
+      load()
+    }
+  }
+  watch(autoRefresh, resumeScreen)
   async function toggleFullscreen() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen()
@@ -561,6 +643,7 @@
   onMounted(() => {
     load()
     document.addEventListener('fullscreenchange', updateFullscreen)
+    document.addEventListener('visibilitychange', resumeScreen)
     timer = setInterval(() => {
       now.value = Date.now()
       if (demo.value || document.hidden) return
@@ -571,12 +654,14 @@
       )
         checkProgress()
       if (autoRefresh.value && now.value >= nextRefresh) load()
+      else autoScan()
     }, 1000)
   })
   onUnmounted(() => {
     disposed = true
     if (timer) clearInterval(timer)
     document.removeEventListener('fullscreenchange', updateFullscreen)
+    document.removeEventListener('visibilitychange', resumeScreen)
   })
 </script>
 
@@ -634,7 +719,7 @@
             motion ? '暂停动效' : '开启动效'
           }}</button
         >
-        <button class="scan-button" :disabled="demo || loading || scanRunning" @click="runScan"
+        <button class="scan-button" :disabled="demo || loading || scanRunning" @click="runScan()"
           ><Compass :class="{ spinning: scanRunning }" />{{
             scanRunning ? '引擎扫描中' : '启动全市场扫描'
           }}</button
@@ -805,36 +890,45 @@
         <section class="terminal-panel sentiment-panel">
           <div class="panel-heading"
             ><h2><i></i>收盘情绪参考</h2
-            ><span>{{ normalizeDate(mood?.date) || 'WAITING' }}</span></div
+            ><span>{{
+              normalizeDate(mood?.date) ||
+              (sentiment?.date ? '上次 ' + normalizeDate(sentiment.date) : 'WAITING')
+            }}</span></div
           >
           <div class="mood-header"
             ><div
               ><span class="micro-label">MARKET SENTIMENT</span
-              ><h3>{{ mood?.state || (sentiment?.date ? '快照过期' : '等待情绪快照') }}</h3></div
+              ><h3>{{
+                mood?.state || (sentiment?.date ? '待补收盘数据' : '等待情绪快照')
+              }}</h3></div
             ><div class="mood-coef"
               >×{{ mood ? fmt(mood.coef, 2) : '—' }}<small>参考系数</small></div
             ></div
           >
-          <div class="mood-spectrum"><i></i><i></i><i></i><i></i><i></i><i></i></div
-          ><div class="spectrum-labels"><span>冰点 / 退潮</span><span>发酵 / 高潮</span></div>
-          <div class="mood-factors"
-            ><div
-              ><span>日线估算涨停</span><b>{{ mood?.factors.n_zt ?? '—' }}<small>家</small></b></div
-            ><div
-              ><span>收盘溢价</span
-              ><b :class="(mood?.factors.premium ?? 0) < 0 ? 'green-text' : 'rose-text'">{{
-                pct(mood?.factors.premium)
-              }}</b></div
-            ><div
-              ><span>涨跌家数比</span><b>{{ fmt(mood?.factors.ad) }}</b></div
-            ><div
-              ><span>最高连板</span
-              ><b>{{ mood?.factors.max_streak ?? '—' }}<small>板</small></b></div
-            ></div
-          >
-          <p class="panel-note">{{
-            mood?.reasons?.[0] || (closeDate ? `等待 ${closeDate} 收盘数据` : '等待交易日历')
+          <p v-if="!mood" class="panel-note">{{
+            sentiment?.error || (closeDate ? '等待 ' + closeDate + ' 收盘数据' : '等待交易日历')
           }}</p>
+          <template v-else>
+            <div class="mood-spectrum"><i></i><i></i><i></i><i></i><i></i><i></i></div
+            ><div class="spectrum-labels"><span>冰点 / 退潮</span><span>发酵 / 高潮</span></div>
+            <div class="mood-factors"
+              ><div
+                ><span>日线估算涨停</span
+                ><b>{{ mood?.factors.n_zt ?? '—' }}<small>家</small></b></div
+              ><div
+                ><span>收盘溢价</span
+                ><b :class="(mood?.factors.premium ?? 0) < 0 ? 'green-text' : 'rose-text'">{{
+                  pct(mood?.factors.premium)
+                }}</b></div
+              ><div
+                ><span>涨跌家数比</span><b>{{ fmt(mood?.factors.ad) }}</b></div
+              ><div
+                ><span>最高连板</span
+                ><b>{{ mood?.factors.max_streak ?? '—' }}<small>板</small></b></div
+              ></div
+            >
+            <p class="panel-note">{{ mood.reasons?.[0] }}</p>
+          </template>
         </section>
       </aside>
 
@@ -929,8 +1023,12 @@
           <div class="panel-heading"
             ><h2
               ><i></i>策略候选池 <em>{{ complete ? filteredSignals.length : '—' }}</em></h2
-            ><button class="panel-link" @click="go('opportunity')">查看全部 <TopRight /></button
+            ><span v-if="!demo && scanInterval">{{
+              autoRefresh ? '盘中每 ' + intervalLabel + ' 扫描' : '自动扫描暂停'
+            }}</span>
+            <button class="panel-link" @click="go('opportunity')">查看全部 <TopRight /></button
           ></div>
+          <div v-if="!demo && filterLabel" class="panel-note">{{ filterLabel }}</div>
           <div class="candidate-toolbar"
             ><div class="filter-tabs"
               ><button :class="{ active: selectedFilter === 'all' }" @click="selectedFilter = 'all'"
@@ -973,7 +1071,12 @@
                     ></td
                   ><td
                     ><span class="strategy-tag">{{ signal.strategy }}</span></td
-                  ><td class="numeric">{{ fmt(signal.price) }}</td
+                  ><td class="numeric"
+                    >{{ fmt(signal.price) }}
+                    <small v-if="signal.defense">防守 {{ fmt(signal.defense) }}</small>
+                    <small v-if="signal.strategy === '洗盘反包' && signal.limit_price"
+                      >封板 {{ fmt(signal.limit_price) }}</small
+                    ></td
                   ><td
                     class="numeric"
                     :class="signal.change_pct >= 0 ? 'rose-text' : 'green-text'"
@@ -991,7 +1094,10 @@
                       >{{
                         exitCodes.has(signal.code)
                           ? '持仓要跑'
-                          : signal.stage_label || (signal.stage === 'trigger' ? '已触发' : '观察中')
+                          : signal.sealed
+                            ? '已封板 · 仅观察'
+                            : signal.stage_label ||
+                              (signal.stage === 'trigger' ? '已触发' : '观察中')
                       }}</span
                     ></td
                   ></tr
@@ -1030,6 +1136,28 @@
             ><span class="live-label"><i></i>{{ demo ? 'DEMO' : 'ALERT CENTER' }}</span></div
           >
           <div class="alerts-scroll" aria-live="polite">
+            <article v-for="item in entries" :key="signalKey(item)" class="trade-alert buy-alert">
+              <div class="alert-top"
+                ><span><TopRight />买入候选 · {{ item.strategy }}</span>
+                <time>{{ quoteTime(item.quote_time) }}</time></div
+              >
+              <div class="alert-stock"
+                ><h3
+                  >{{ item.name }}<small>{{ item.code }}</small></h3
+                >
+                <strong>{{ fmt(item.price) }}</strong></div
+              >
+              <p>{{ item.reasons.join(' · ') }}</p>
+              <div class="alert-prices"
+                ><span
+                  >触发价<b>{{ fmt(item.price) }}</b></span
+                >
+                <span
+                  >防守位<b>{{ fmt(item.defense) }}</b></span
+                ></div
+              >
+              <div class="alert-date">扫描时点参考 · 报价超过 90 秒自动撤下</div>
+            </article>
             <article v-for="item in buyItems" :key="item.code" class="trade-alert buy-alert"
               ><div class="alert-top"
                 ><span
@@ -1076,10 +1204,14 @@
               ><p>{{ item.reasons.join(' · ') }}</p
               ><div class="alert-date"
                 >{{ normalizeDate(item.date) || '日期未知' }} · {{ item.strategy }} ·
-                {{ item.level === '观察' ? '跟踪中' : item.level === '确认' ? '确认信号' : '盘中预警' }}</div
+                {{
+                  item.level === '观察' ? '跟踪中' : item.level === '确认' ? '确认信号' : '盘中预警'
+                }}</div
               ></article
             >
-            <div v-if="!buyItems.length && !sellData.length" class="screen-empty alert-empty"
+            <div
+              v-if="!entries.length && !buyItems.length && !sellData.length"
+              class="screen-empty alert-empty"
               ><CircleCheck /><p>{{
                 !riskReady
                   ? `持仓风控 · ${riskLabel}`
@@ -1218,7 +1350,7 @@
           ><div
             ><span><Refresh />大屏刷新</span><b v-if="demo">演示模式</b>
             <button v-else :aria-pressed="autoRefresh" @click="autoRefresh = !autoRefresh"
-              >{{ !autoRefresh ? '已暂停' : trading ? '30s 自动' : '15 分钟自动'
+              >{{ !autoRefresh ? '已暂停' : trading ? '30s 刷新' : '15 分钟自动'
               }}<i :class="{ enabled: autoRefresh }"></i></button></div
           ><div
             ><span><Compass />标的池盯盘</span

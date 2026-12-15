@@ -60,6 +60,9 @@ class MailScheduleTest(unittest.TestCase):
                 job = scheduler._scheduler.get_job('sell_intraday')
                 instant = datetime.fromisoformat('2026-12-15T10:00:02+08:00')
                 self.assertEqual(job.trigger.get_next_fire_time(None, instant).strftime('%H:%M'), '10:01')
+                limit = scheduler._scheduler.get_job('sell_limit')
+                self.assertEqual(limit.trigger.get_next_fire_time(None, instant).strftime('%H:%M'), '14:45')
+                self.assertEqual(tuple(limit.args), ('limit',))
                 for day in ('2026-12-13', '2026-10-01', '2026-12-15'):
                     self.clock.now.return_value = datetime.fromisoformat(day + 'T10:01:00+08:00')
                     job.func(*job.args, **job.kwargs)

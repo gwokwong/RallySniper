@@ -1066,6 +1066,24 @@ def run_yesterday_push(push_time: str, source: str = "系统定时") -> dict[str
     return {**result, "notice_id": notices["id"], "pushed_channels": pushed, "push_time": push_time}
 
 
+def _group_sell_alerts(signals: list[dict]) -> list[dict]:
+    """同批通知每只股票一行，原始信号仍按策略分别记录。"""
+    groups: dict[str, list[dict]] = {}
+    for s in signals:
+        groups.setdefault(s["code"], []).append(s)
+    rows = []
+    for group in groups.values():
+        if len(group) == 1:
+            rows.append(group[0])
+            continue
+        strongest = max(group, key=lambda s: s.get("price_stage", 0))
+        reasons = dict.fromkeys(r for s in group for r in s["reasons"]
+                                if r not in ("盘中首次预警", "盘中风险升级"))
+        rows.append({**strongest, "strategy": "、".join(dict.fromkeys(s["strategy"] for s in group)),
+                     "reasons": list(reasons), "exit_alert": any(s.get("exit_alert") for s in group)})
+    return rows
+
+
 def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
     """持仓卖出提醒：盘中预警 / 尾盘确认。
 
@@ -1078,25 +1096,26 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
     watches = [s for s in result["signals"] if s.get("level") == "观察"]
     signals = [s for s in result["signals"] if s.get("level") != "观察"]
     cfg = load_config()
-    times = max(1, int(cfg.sell.notify_times)) if mode == "confirm" else 1
+    times = max(1, int(cfg.sell.notify_times)) if mode in ("confirm", "limit") else 1
     # 信号验证闭环：卖出预警落盘（down 信号 r<0 算验证正确）
     try:
         if signals:
             signalstore.record_batch(_mail_rows(signals, "sell"), source="sell")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 卖出信号落盘失败: {exc}")
+    signals = _group_sell_alerts(signals)
+    rows = _mail_rows(signals, "sell")
     names = "、".join(f"{s['name']}({s['code']})" for s in signals[:10])
     pushed = 0
     titles: list[str] = []
     for i in range(times if signals else 0):
-        if mode == "confirm" and times > 1:
-            label = "尾盘确认" if i == 0 else f"尾盘确认·第{i + 1}次提醒"
-        else:
-            label = "盘中预警" if mode == "intraday" else "尾盘确认"
+        label = {"intraday": "盘中预警", "confirm": "尾盘确认", "limit": "14:45 涨停确认价复核"}[mode]
+        if i:
+            label += f"·第{i + 1}次提醒"
         urgent = "要跑 · " if any(s.get("exit_alert") for s in signals) else ""
         if any(s.get("price_stage", 0) >= 2 for s in signals):
             label += "·风险升级"
-        title = f"【持仓卖出{label}】{urgent}{len(signals)} 条风险信号"
+        title = f"【持仓卖出{label}】{urgent}{len(signals)} 只持仓触发风险信号"
         if i == 0:
             body = "\n".join(
                 f"{s['name']}({s['code']}) {s['strategy']}：{' + '.join(s['reasons'])}"
@@ -1105,13 +1124,14 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
         else:
             body = (f"再次提醒：{names} 已触发卖出确认，请按纪律执行，避免因遗漏造成损失。\n"
                     f"（第 {i + 1}/{times} 次提醒）")
-        notifications.add(title, body, _mail_rows(signals, "sell"), kind="sell")
+        notifications.add(title, body, rows, kind="sell")
         titles.append(title)
         if cfg.notification:
-            results = notifier.broadcast(cfg.notification, title, body, _mail_rows(signals, "sell"))
+            results = notifier.broadcast(cfg.notification, title, body, rows)
             pushed += sum(1 for r in results if r["success"])
     if watches:
-        title = f"【持仓观察】高位缩量上涨 · {len(watches)} 只"
+        strategies = "、".join(dict.fromkeys(s["strategy"] for s in watches))
+        title = f"【持仓观察】{strategies} · {len(watches)} 只"
         body = "\n".join(f"{s['name']}({s['code']}) {' + '.join(s['reasons'])}" for s in watches)
         rows = _mail_rows(watches, "sell")
         notifications.add(title, body, rows, kind="watch")
@@ -1185,6 +1205,12 @@ def _sell_job(mode: str, *, minute_tick: bool = False) -> None:
             if price_only and not sell.price_alert_enabled:
                 return
             run_sell_alert(mode, price_only=price_only)
+        elif mode == "limit":
+            if market["status"] == "trading" and market["time"][:5] == "14:45":
+                run_sell_alert(mode)
+        elif mode == "close":
+            if market["status"] == "after_hours":
+                sellwatch.scan(mode)  # 只更新实际收盘形态，不发通知
         elif market["status"] in ("trading", "after_hours"):
             run_sell_alert(mode)
     except Exception as exc:  # noqa: BLE001
@@ -1310,6 +1336,14 @@ def start() -> dict[str, Any]:
             _sell_job,
             trigger=CronTrigger(hour=int(ch), minute=int(cm), timezone="Asia/Shanghai"),
             args=["confirm"], id="sell_confirm", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _sell_job, trigger=CronTrigger(hour=14, minute=45, timezone="Asia/Shanghai"),
+            args=["limit"], id="sell_limit", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _sell_job, trigger=CronTrigger(hour=15, minute=5, timezone="Asia/Shanghai"),
+            args=["close"], id="sell_close", max_instances=1, coalesce=True,
         )
         # 收盘三分钟补扫：14:57-15:00 是集合竞价，cron 的 */N 覆盖不到
         _scheduler.add_job(
@@ -1522,7 +1556,7 @@ def refresh() -> dict[str, Any]:
                 _job, trigger=CronTrigger(hour=int(hour), minute=int(minute), timezone="Asia/Shanghai"),
                 args=[t, heartbeat], id=f"market_push_{hour}{minute}", max_instances=1, coalesce=True,
             )
-        for job_id in ("sell_intraday", "sell_confirm"):
+        for job_id in ("sell_intraday", "sell_confirm", "sell_limit", "sell_close"):
             if _scheduler.get_job(job_id):
                 _scheduler.remove_job(job_id)
         _scheduler.add_job(
@@ -1535,6 +1569,14 @@ def refresh() -> dict[str, Any]:
             _sell_job,
             trigger=CronTrigger(hour=int(ch), minute=int(cm), timezone="Asia/Shanghai"),
             args=["confirm"], id="sell_confirm", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _sell_job, trigger=CronTrigger(hour=14, minute=45, timezone="Asia/Shanghai"),
+            args=["limit"], id="sell_limit", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _sell_job, trigger=CronTrigger(hour=15, minute=5, timezone="Asia/Shanghai"),
+            args=["close"], id="sell_close", max_instances=1, coalesce=True,
         )
         if _scheduler.get_job("close_window"):
             _scheduler.remove_job("close_window")

@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from . import datasource as ds
-from .config import SellConfig, effective_config, load_config
+from .config import SellConfig, StrategyRules, effective_config, load_config
 
 
 class SellState:
@@ -28,6 +28,7 @@ class SellState:
         self.last_scan: str | None = None
         self.last_mode: str | None = None
         self.checked_codes: set[str] = set()
+        self.structures: dict[str, str] = {}
         self.quoted_codes: set[str] = set()
         self.last_price_check: str | None = None
         # 确认冷却：{code: (峰值价, 类型)}。同一波下跌确认过一次后，只要股价未收复峰值
@@ -70,6 +71,100 @@ def _completed_history(code: str) -> pd.DataFrame | None:
     if eff.get("previous_date") and (not dates or dates[-1] != eff["previous_date"]):
         return None
     return hist
+
+
+def _recent_seals(code: str, hist: pd.DataFrame) -> list[int]:
+    """纪律卡和持仓监控共用近20根日线的封板位置。"""
+    th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
+    bars = hist.tail(20)
+    sealed = (bars["pct_change"].astype(float) >= th) & (
+        bars["close"].astype(float) >= bars["high"].astype(float) * 0.995)
+    return [i for i, hit in enumerate(sealed, len(hist) - len(bars)) if hit]
+
+
+def _holding_structure(code: str, hist: pd.DataFrame, q: dict, rules: StrategyRules) -> str:
+    """用上一交易日已经确定的价位判断形态，仅供持仓复核。"""
+    price, pre = q["price"], q["pre_close"]
+    op, high, low = (_f(q.get(k)) or 0 for k in ("open", "high", "low"))
+    if not (0 < low <= min(op, price) <= max(op, price) <= high < float("inf")):
+        return ""
+    if round(float(hist["close"].iloc[-1]), 2) != pre:
+        return ""
+    stamp = q["quote_time"]
+    closed = stamp[8:] >= "150000"
+    notes = []
+    if low < op <= price and 3 * (price - low) >= 2 * (high - low):
+        notes.append("高承接（下探后收回开盘价，位于日内上三分之一）")
+    if op > price > pre:
+        notes.append("假阴真阳（低于开盘，仍高于昨收）")
+
+    def resistance(label: str, level: float) -> str:
+        if price > level:
+            action = "收盘突破" if closed else "暂越，待收盘"
+        elif high > level:
+            action = "冲高后收盘未站稳" if closed else "冲高回落"
+        else:
+            action = "未突破"
+        return f"{label} {level:.2f} {action}"
+
+    top = hist["high"].tail(20).max()
+    label = "前20日高点"
+    if len(hist) >= rules.box_days:
+        box = hist.tail(rules.box_days)
+        upper, lower = box["high"].max(), box["low"].min()
+        if lower > 0 and upper <= lower * (1 + rules.box_max_range):
+            box_label = f"{rules.box_days}日箱顶"
+            if upper == top:
+                label += "/" + box_label
+            else:
+                notes.append(resistance(box_label, upper))
+    notes.append(resistance(label, top))
+    seals = _recent_seals(code, hist)
+    if seals:
+        i = seals[-1]
+        support = float(hist["high"].iloc[i])
+        if (hist["low"].iloc[i + 1:] < support).any():
+            action = "此前已跌破"
+        elif low < support:
+            action = "跌破后收回" if price >= support else "跌破未收回"
+        elif low <= support * 1.02 and (low < pre or low < op):
+            action = "回踩未破"
+        else:
+            action = "未回踩"
+        notes.append(f"{str(hist['date'].iloc[i])[:10]} 涨停日最高价 {support:.2f} {action}")
+    phase = "收盘" if closed else "盘中"
+    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[8:10]}:{stamp[10:12]} {phase} {price:.2f}｜" + "｜".join(notes)
+
+
+def _limit_close_break(code: str, name: str, q: dict, hist: pd.DataFrame, mode: str) -> dict | None:
+    """昨收守住确认价，盘中先预警，14:45 按最新有效报价复核。"""
+    price, pre = q["price"], q["pre_close"]
+    if price >= pre or round(float(hist["close"].iloc[-1]), 2) != pre:
+        return None
+    seals = _recent_seals(code, hist)
+    if not seals:
+        return None
+    bar = hist.iloc[seals[-1]]
+    line = round(float(bar["close"]), 2)
+    if not price < line <= pre:
+        return None
+    stamp = q["quote_time"]
+    vr = _f(q.get("volume_ratio"))
+    reason = f"跌破 {str(bar['date'])[:10]} 涨停确认价 {line:.2f}"
+    if mode == "limit":
+        level = "确认"
+        reasons = [f"14:45 复核，现价 {price:.2f} {reason}，触发持仓纪律卡的减仓/离场条件"]
+    else:
+        ma10 = (hist["close"].tail(9).astype(float).sum(skipna=False) + price) / 10
+        watch = vr is not None and 0 < vr < 1 and price >= ma10
+        level = "观察" if watch else "预警"
+        reasons = [f"现价 {price:.2f} {reason}，待14:45复核"]
+        if watch:
+            reasons.append(f"量比 {vr:.2f}，缩量且守住 MA10({ma10:.2f})，观察能否收回")
+    return {"code": code, "name": name, "price": price, "change_pct": q["change_pct"],
+            "volume_ratio": vr, "quote_time": stamp, "date": f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}",
+            "time": f"{stamp[8:10]}:{stamp[10:12]}", "level": level,
+            "strategy": "涨停确认价跌破", "reasons": reasons}
 
 
 def _evaluate(code: str, name: str, quote: dict[str, Any],
@@ -454,7 +549,7 @@ def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float 
 
 
 def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = False) -> dict[str, Any]:
-    """mode=intraday 盘中预警；mode=confirm 尾盘确认。"""
+    """intraday 盘中预警，confirm 尾盘确认，limit 复核涨停确认价，close 仅刷新收盘形态。"""
     cfg = effective_config()
     rules = cfg.sell.model_dump()
     holdings = [_normalize(c) for c in cfg.holdings]
@@ -469,8 +564,14 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
         return result
     eff = ds.effective_trading_date()
     today = eff["date"]
+    if mode == "close" and (eff["market_status"] != "after_hours" or today != eff["session_date"]):
+        return result
+    if mode == "limit" and (eff["market_status"] != "trading" or today != eff["session_date"]):
+        return result
+    before_limit = mode == "intraday" and eff["market_status"] == "trading" and ds.market_status()["time"][:5] < "14:45"
     quotes = ds.fresh_quote_map(holdings, today)
     checked: set[str] = set()
+    structures: dict[str, str] = {}
     names = {} if price_only else ds.stock_code_names()
     # 强市放宽卖出（默认关）：只有开启时才取大盘环境，避免每轮多打一次指数请求
     bull = False
@@ -508,11 +609,18 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
             if price_only:
                 continue
             hist = _completed_history(code)
-            if today == eff.get("session_date", today):
+            if mode in ("intraday", "confirm") and today == eff.get("session_date", today):
                 found.extend(_exit_alerts(code, name, q, hist, mode, cfg.sell.ma20_slope))
-            if hist is not None and len(hist) >= 25:
+            if hist is None or len(hist) < 25:
+                continue
+            if mode in ("intraday", "confirm"):
                 found.extend(_evaluate(code, name, q, rules, mode, cost=cost, bull=bull, history=hist))
-                checked.add(code)
+            if mode == "limit" or before_limit:
+                if alert := _limit_close_break(code, name, q, hist, mode):
+                    found.append(alert)
+            checked.add(code)
+            if note := _holding_structure(code, hist, q, cfg.strategy_rules):
+                structures[code] = note
         except Exception:  # noqa: BLE001
             continue
 
@@ -521,6 +629,7 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
         if state.sent_date != today:
             state.sent_keys.clear()
             state.checked_codes.clear()
+            state.structures.clear()
             state.quoted_codes.clear()
             state.last_price_check = None
             state.sent_date = today
@@ -555,6 +664,8 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
                 state.confirm_peak[code] = (float(sig.get("peak") or price), price)
             if not preview:
                 state.sent_keys.update(keys)
+            if note := structures.get(sig["code"]):
+                sig["reasons"].append(note)
             fresh.append(sig)
         # 手动扫描只更新展示，不占用自动推送的去重或冷却。正式触发时覆盖同一条预览。
         def row_key(row):
@@ -565,6 +676,7 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
             state.last_scan = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
             state.last_mode = mode
             state.checked_codes = checked
+            state.structures = structures
         result["new_count"] = len(fresh)
         result["signals"] = fresh
         result["degraded"] = ds.cache.is_degraded("stock_spot")
@@ -591,11 +703,12 @@ def status() -> dict[str, Any]:
         if state.last_price_check:
             checked &= state.quoted_codes
         snapshot["checked_count"] = len(checked)
+        snapshot["structures"] = {c: note for c, note in state.structures.items() if c in holdings}
         snapshot["last_price_check"] = state.last_price_check
         snapshot["missing_quotes"] = sorted(holdings - state.quoted_codes)
     return {**snapshot, "enabled": cfg.sell.enabled, "holdings": list(cfg.holdings),
             "rules": cfg.sell.model_dump(), "run_mode": cfg.run_mode,
-            "times": [f"盘中每{cfg.sell.intraday_interval_minutes}分钟", cfg.sell.confirm_time]}
+            "times": [f"盘中每{cfg.sell.intraday_interval_minutes}分钟", cfg.sell.confirm_time, "14:45"]}
 
 
 def position_plan(code: str, cost: float) -> dict[str, Any]:
@@ -618,8 +731,7 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
     dt = [str(x)[:10] for x in hist["date"]]
     n = len(dt)
     last = n - 1
-    th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
-    sealed = (p >= th) & (c >= h * 0.995)
+    seals = _recent_seals(code, hist)
     ma10 = round(float(c.rolling(10).mean().iloc[-1]), 2)
     ma20 = round(float(c.rolling(20).mean().iloc[-1]), 2)
     high20 = round(float(h.tail(20).max()), 2)
@@ -631,11 +743,7 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
             wash = k
             break
     # 最近涨停日（20日内）
-    lu = None
-    for k in range(last, max(last - 20, -1), -1):
-        if float(p.iloc[k]) >= th and float(c.iloc[k]) >= float(h.iloc[k]) * 0.995:
-            lu = k
-            break
+    lu = seals[-1] if seals else None
     life_line = round(float(l.iloc[wash]), 2) if wash is not None else low20
     confirm_close = round(float(c.iloc[lu]), 2) if lu is not None else None
     confirm_low = round(float(l.iloc[lu]), 2) if lu is not None else None
@@ -645,13 +753,14 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
         expiry = dt[lu + 5] if lu + 5 <= n - 1 else "未来5个交易日"
     else:
         expiry = None
-    recent_lu = [dt[j][5:] for j in range(max(0, last - 19), last + 1) if bool(sealed.iloc[j])]
+    recent_lu = [dt[j][5:] for j in seals]
     pnl_pct = round((float(c.iloc[last]) / cost - 1) * 100, 2) if cost else None
     soft_stop = confirm_close or ma10
     # 成本未登记时不得除零（线上 2026-12-01 实测 ZeroDivisionError 挂整页）
     soft_pct = f"（约 {(soft_stop / cost - 1) * 100:+.1f}%）" if cost else "（未登记成本，盈亏比例未知）"
     rules = [
-        f"收盘跌破 {soft_stop}（{'最近涨停确认价' if confirm_close else 'MA10'}）→ 当日减仓/离场{soft_pct}",
+        (f"14:45 复核跌破 {soft_stop}（最近涨停确认价）→ 减仓/离场提醒{soft_pct}"
+         if confirm_close else f"收盘跌破 {soft_stop}（MA10）→ 当日减仓/离场{soft_pct}"),
         "盘中急跌≥8% 或 尾盘破MA10跌5% → 卖出通道自动预警，按纪律执行",
         (f"5个交易日验证期（至 {expiry}）：未突破 {high20}（20日高）→ 兑现/离场"
          if expiry else "5个交易日验证期内未突破 20日高 → 兑现/离场"),

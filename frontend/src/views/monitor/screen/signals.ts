@@ -200,3 +200,34 @@ export function holdingRows(rows: HoldingQuote[], market: MarketStatus | null, e
     }
   })
 }
+
+function continuousTime(market: MarketStatus | null, elapsedMs: number) {
+  if (market?.status !== 'trading') return null
+  const at = (time: string) => Date.parse(`${market.date}T${time}+08:00`)
+  const now = at(market.time) + elapsedMs
+  const open = at(now >= at('13:00:00') ? '13:00:00' : '09:30:00')
+  const close = at(now >= at('13:00:00') ? '14:57:00' : '11:30:00')
+  return now >= open && now < close ? { now, open } : null
+}
+
+export function scanDue(
+  market: MarketStatus | null,
+  elapsedMs: number,
+  sinceScan: number,
+  seconds: number
+) {
+  return !!continuousTime(market, elapsedMs) && (sinceScan === 0 || sinceScan >= seconds * 1000)
+}
+
+export function liveEntries(rows: MarketSignal[], market: MarketStatus | null, elapsedMs: number) {
+  const session = continuousTime(market, elapsedMs)
+  if (!session || !market) return []
+  return rows.filter((s) => {
+    if (s.stage !== 'trigger' || s.sealed !== false || !s.defense || s.price < s.defense)
+      return false
+    const stamp = s.quote_time || ''
+    if (normalizeDate(stamp.slice(0, 8)) !== market.date) return false
+    const time = Date.parse(`${market.date}T${quoteTime(stamp)}+08:00`)
+    return time >= session.open && time <= session.now && session.now - time <= 90000
+  })
+}

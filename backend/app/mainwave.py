@@ -6,7 +6,7 @@
   3. 四特征共振（严格）  - 涨停 + 倍量 + 跳空缺口 + 多连阳
   4. 龙出水             - 长期横盘后放量突破箱体
   5. 三线底部启动（提前）- 60日线走平上拐 + 5穿20 + 三线多头
-  6. 涨停回调（低吸）    - 涨停/连板后持续缩量回调，且守住最近涨停日最低价
+  6. 涨停回调（低吸）    - 涨停/连板后持续缩量回调，且守住最近涨停日最高价
 
 设计原则：
 - 只识别"最近 1~3 个交易日"的启动点，历史触发不重复提醒
@@ -307,7 +307,7 @@ def _strategy_limitup_pullback(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, 
     - trigger：近 1~2 日放量且未破位 → 正式启动提醒。
 
     硬条件：近 lookback 日内有收盘封板涨停（首板或连板均可）、曾回调、
-    回调期间收盘从未跌破最近涨停日最低价、近 shrink_days 缩量。
+    涨停后所有日内低点都不低于最近涨停日最高价、近 shrink_days 缩量。
     """
     lookback = int(r.get("limitup_lookback", 20))
     max_days = int(r.get("pullback_max_days", 8))
@@ -340,15 +340,17 @@ def _strategy_limitup_pullback(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, 
         return {"hit": False, "reasons": []}
 
     cur = d.iloc[-1]
-    board_low = float(board["low"])
-    board_close = float(board["close"])
+    support = float(board["high"])
     board_vol = max(float(board["volume"]), 1.0)
 
-    # 2) 生命线硬条件：涨停后每个交易日收盘都未跌破涨停日最低价，且确实回调过
+    # 涨停日自身的最低价不计入回踩。后续任一天盘中跌破即失效。
     after = d.iloc[board_idx + 1:]
-    if len(after) == 0 or bool((after["close"] < board_low).any()):
+    lows = after["low"].astype(float)
+    if not (support > 0 and (lows >= support).all()):
         return {"hit": False, "reasons": []}
-    if not bool((after["close"] < board_close).any()):
+    prev = d["close"].shift().iloc[board_idx + 1:]
+    pullback = (lows < prev) | (lows < after["open"]) if "open" in after else lows < prev
+    if not (pullback & (lows <= support * 1.02)).any():
         return {"hit": False, "reasons": []}
 
     # 3) 缩量到位：近 shrink_days 日均量明显低于涨停日
@@ -363,7 +365,7 @@ def _strategy_limitup_pullback(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, 
     reasons = [
         f"{days_since}日前{board_label}涨停({float(board['pct_change']):.1f}%)",
         f"缩量至涨停日的{avg_vol / board_vol * 100:.0f}%",
-        f"守住涨停日最低价{board_low:.2f}",
+        f"回踩未破涨停日最高价{support:.2f}，板后最低{lows.min():.2f}",
     ]
 
     ma5 = float(cur["ma5"]) if pd.notna(cur.get("ma5")) else 0.0
@@ -381,32 +383,28 @@ def _strategy_limitup_pullback(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, 
         base = d["volume"].iloc[max(0, idx - 5):idx].astype(float)
         base_avg = float(base.mean()) if len(base) >= 3 else avg_vol
         vr = float(bar["volume"]) / max(base_avg, 1.0)
-        if vr >= vol_ratio and float(bar["close"]) >= board_low:
+        if vr >= vol_ratio:
             vol_days.append((offset, vr, float(bar["pct_change"])))
 
     # 5) 未破位确认：现价在生命线之上，且没有跌破 10 日线
-    not_break = float(cur["close"]) >= board_low and (ma10 <= 0 or float(cur["close"]) >= ma10)
+    not_break = ma10 <= 0 or float(cur["close"]) >= ma10
 
     if vol_days and not_break:
         ago, vr, chg = vol_days[0]
         reasons.append(f"{'今日' if ago == 1 else '昨日'}放量启动，量比{vr:.1f}(涨幅{chg:+.1f}%)")
-        reasons.append(
-            "未破位：守住涨停日最低价且站上10日线" if ma10 > 0
-            else "未破位：守住涨停日最低价"
-        )
-        if float(cur["close"]) >= board_close:
-            reasons.append("已收复涨停日收盘价")
+        if ma10 > 0:
+            reasons.append("站上10日线")
         strength = 6.0
         strength += min(1.5, max(0.0, (vr - vol_ratio) * 1.0))
         strength += 0.5 if stabilize else 0.0
         strength += max(0.0, 1.0 - abs(days_since - 4) / 8.0)
-        return {"hit": True, "stage": "trigger", "reasons": reasons, "strength": round(strength, 1)}
+        return {"hit": True, "stage": "trigger", "reasons": reasons, "strength": round(strength, 1), "defense": round(support, 2)}
 
     if stabilize or avg_vol <= board_vol * shrink_ratio * 0.9:
         reasons.append("缩量到位，等待放量确认")
         strength = 3.0 + min(1.0, max(0.0, (1 - avg_vol / board_vol) * 1.5))
         strength += 0.5 if stabilize else 0.0
-        return {"hit": True, "stage": "watch", "reasons": reasons, "strength": round(strength, 1)}
+        return {"hit": True, "stage": "watch", "reasons": reasons, "strength": round(strength, 1), "defense": round(support, 2)}
 
     return {"hit": False, "reasons": []}
 
@@ -425,7 +423,7 @@ def _volume_ratio_at(d: pd.DataFrame, idx: int, window: int = 5) -> float:
 def _strategy_strong_continue(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any]:
     """战法7：强势续攻 —— 涨停后缩量整理或不回头续板，守住生命线，放量再启动即提醒。
 
-    与「涨停回调」的区别：用户明确「回调即缩量」，不要求价格跌破涨停收盘价。
+    与「涨停回调」的区别：强势续攻不要求回踩涨停日最高价。
     两种启动形态（满足其一，且只在启动转折当日提醒一次，天然去重）：
     - 缩量转折：涨停后 1~max_days 日内出现「昨日缩量、今日放量」；
     - 放量加速：涨停后 1~2 日直接放量续板并创收盘新高（连续板不回头）。
@@ -504,7 +502,7 @@ def _strategy_strong_continue(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, A
         reasons.append("已站上涨停日收盘价")
     strength = 6.5 if mode == "缩量转折" else 6.0
     strength += min(1.5, max(0.0, (vr - vol_ratio) * 0.8))
-    return {"hit": True, "stage": "trigger", "reasons": reasons, "strength": round(strength, 1)}
+    return {"hit": True, "stage": "trigger", "reasons": reasons, "strength": round(strength, 1), "defense": round(board_low, 2)}
 
 
 def vp_combo_class(turnover: float | None, vr: float | None) -> str:
@@ -593,7 +591,8 @@ def _strategy_wash_reversal(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any
         return {"hit": False, "reasons": []}
     idx = len(d) - 1
     cur = d.iloc[idx]
-    if not _is_limit_up_close(cur):
+    sealed = _is_limit_up_close(cur)
+    if not sealed and not (r.get("screen_preview") and cur["pct_change"] >= 5):
         return {"hit": False, "reasons": []}
     close = float(cur["close"])
     vr = _volume_ratio_at(d, idx)
@@ -626,6 +625,9 @@ def _strategy_wash_reversal(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any
         if dist60 > float(r.get("wash_dist60h_max", -10.0)):
             return {"hit": False, "reasons": []}
     ma10 = float(cur["ma10"]) if pd.notna(cur.get("ma10")) else 0.0
+    if not sealed:
+        return {"hit": True, "stage": "watch", "defense": round(wash_close, 2),
+                "reasons": [f"站上洗盘日收盘价 {wash_close:.2f}，尚未封板，等待反包确认"]}
     reasons = [
         f"{wash_date[5:]}洗盘大跌{min_pct:.1f}%（收{wash_close:.2f}）",
         f"今日涨停反包，收{close:.2f}收复洗盘跌幅，量比{vr:.2f}",
@@ -633,7 +635,7 @@ def _strategy_wash_reversal(d: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any
     if ma10 > 0 and close >= ma10:
         reasons.append("收盘站上10日线，洗盘后重新转强")
     strength = 7.0 + min(1.0, max(0.0, (vr - 1.0) * 0.5))
-    return {"hit": True, "stage": "trigger", "reasons": reasons, "strength": round(strength, 1)}
+    return {"hit": True, "stage": "trigger", "reasons": reasons, "strength": round(strength, 1), "defense": round(wash_close, 2)}
 
 
 # ============================= 下跌 / 离场战法 =============================
@@ -779,7 +781,7 @@ STRATEGIES = [
     ("四特征共振", _strategy_four_features, "严格：涨停 + 倍量 + 缺口 + 连阳", "up"),
     ("龙出水", _strategy_dragon_out, "长期横盘后放量突破箱体", "up"),
     ("三线底部启动", _strategy_three_line, "提前：60日线拐头 + 5穿20 + 三线多头", "up"),
-    ("涨停回调", _strategy_limitup_pullback, "涨停（含连板）后缩量洗盘守住生命线，放量再启动才提醒", "up"),
+    ("涨停回调", _strategy_limitup_pullback, "涨停后缩量回踩不破最近涨停日最高价，放量再启动才提醒", "up"),
     ("强势续攻", _strategy_strong_continue, "涨停后缩量整理或不回头续板，守住生命线即放量提醒", "up"),
     ("洗盘反包", _strategy_wash_reversal, "大跌/跌停洗盘后首板反包，抓连板股启动初期", "up"),
     ("双线死叉", _strategy_dual_death_cross, "5日下穿20日死叉，高位离场", "down"),
@@ -922,7 +924,7 @@ _STRATEGY_DETAILS = {
     "四特征共振": "近一月涨停 + 温和倍量 + 向上跳空缺口3日不补 + 连续3根以上阳线，四条齐备。信号少而精。",
     "龙出水": "箱体横盘≥40日(振幅≤35%)、均线粘合，当日放量≥20日均量2倍并突破箱体上沿。爆发力强。",
     "三线底部启动": "60日线由跌转平上拐，5日线上穿20日金叉，形成5>20>60多头并站稳60日线。抓底部反转。",
-    "涨停回调": "分两步提醒：① 观察中——首板涨停后1~8日缩量洗盘（近3日均量≤涨停日70%），且始终守住涨停日最低价；② 放量启动——今日或昨日量比≥1.5且未跌破涨停日最低价、收盘站上10日线，才发正式买点提醒。跌破涨停日最低价则停止跟踪。阈值均可在配置页调整。",
+    "涨停回调": "最近涨停日最高价为支撑。板后至少一次回踩至支撑上方2%以内，所有日内最低价均不得跌破支撑。缩量到位先观察，今日或昨日放量且站上10日线再提醒启动。",
     "强势续攻": "抓涨停后不深调的主升浪：涨停（含连板）后价格不必跌破涨停收盘价（回调即缩量），守住生命线。两种启动形态只在转折当日提醒一次：① 缩量转折——昨日量比≤1.0、今日量比≥1.2（抓缩量后首波启动，如会稽山8/24）；② 放量加速——涨停后1~2日量比≥2.0且收盘创近20日新高（连续板不回头）。需未跌破涨停日最低价并站上10日线。",
     "洗盘反包": "抓连板股启动初期的反包首板：近8日内出现过大跌/跌停洗盘（跌幅≥7%），今日涨停且收盘价收复洗盘日收盘价（反包），昨日非涨停（避开连板中途刷屏）。如万向德农8/21跌停洗盘、8/25首板反包。",
     "双线死叉": "5日均线从上往下击穿20日均线形成死叉，且股价处于近60日相对高位。短线资金出逃、多头行情结束，止盈离场信号。震荡市均线缠绕时会有假信号。",

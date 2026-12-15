@@ -8,6 +8,18 @@ import type {
   SentimentPanel
 } from './monitor'
 
+export interface ScreenFilter {
+  main_board: boolean
+  kcb: boolean
+  cyb: boolean
+  bj: boolean
+  include_st: boolean
+  min_price: number
+  max_price: number
+  turnover_max: number
+  vp_combo_filter_enabled: boolean
+}
+
 export interface ScanSnapshot {
   running: boolean
   scanned: number
@@ -91,17 +103,23 @@ export const screenApi = {
       snapshot: ScanSnapshot
       signals: MarketSignal[]
       strategies: string[]
+      interval_seconds: number
+      market_filter: ScreenFilter
       run_mode: string
     }>({
       ...quiet,
-      url: '/api/market/signals'
+      url: '/api/market/signals?screen=true'
     }),
-  progress: () => request.get<{ scan: ScanSnapshot }>({ ...quiet, url: '/api/market/scan-status' }),
+  progress: (screen: boolean) =>
+    request.get<{ scan: ScanSnapshot }>({
+      ...quiet,
+      url: '/api/market/scan-status?screen=' + screen
+    }),
   monitor: () => request.get<MonitorStatus>({ ...quiet, url: '/api/monitor/status' }),
   sell: () => request.get<{ signals: SellSignal[] }>({ ...quiet, url: '/api/sell/signals' }),
   sellStatus: () => request.get<SellStatus>({ ...quiet, url: '/api/sell/status' }),
   holdings: () => request.get<{ rows: HoldingQuote[] }>({ ...quiet, url: '/api/holdings' }),
-  intraday: () => request.get<IntradayWzqStatus>({ ...quiet, url: '/api/wzq/intraday' }),
+  intraday: () => request.get<IntradayWzqStatus>({ ...quiet, url: '/api/wzq/intraday?screen=true' }),
   sentiment: () => request.get<SentimentPanel>({ ...quiet, url: '/api/sentiment/panel' }),
   tdx: () => request.get<TdxSnapshot>({ ...quiet, url: '/api/tdx/latest' }),
   notices: () =>
@@ -116,7 +134,7 @@ export const screenApi = {
       url: `/api/stock/kline/${code}`,
       params: { days: 60 }
     }),
-  runScan: () =>
+  runScan: (screen: boolean) =>
     request.post<{
       success: boolean
       reason?: string
@@ -126,7 +144,7 @@ export const screenApi = {
       paused_by_regime?: boolean
     }>({
       showErrorMessage: false,
-      url: '/api/market/scan?push=false',
+      url: '/api/market/scan?push=false&screen=' + screen,
       timeout: 180000
     })
 }

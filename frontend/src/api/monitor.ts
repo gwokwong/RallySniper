@@ -66,6 +66,9 @@ export interface MarketStatus {
 
 /** 全市场扫描信号 */
 export interface MarketSignal {
+  defense?: number
+  limit_price?: number
+  sealed?: boolean
   quote_time?: string
   code: string
   name: string
@@ -410,6 +413,7 @@ export interface EtfAuctionItem {
 
 /** 情绪周期面板 */
 export interface SentimentPanel {
+  error?: string
   date: string
   state: string
   coef: number

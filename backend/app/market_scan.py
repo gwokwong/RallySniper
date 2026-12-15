@@ -89,6 +89,7 @@ class MarketScanState:
 
 
 state = MarketScanState()
+screen_state = MarketScanState()  # 大屏扫描独立于定时推送，不落盘、不占用推送任务。
 
 
 def persist_last_scan(result: dict[str, Any], source: str) -> None:
@@ -109,7 +110,7 @@ def last_scan_persisted() -> dict[str, Any] | None:
     return scanstore.load("scan")
 
 
-def current_scan(target: str, cfg: AppConfig) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def current_scan(target: str, cfg: AppConfig, *, screen: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """大屏和尾盘通知共用同一交易日、同一策略配置下的最近扫描。"""
     with state._lock:
         snap = state.snapshot()
@@ -122,6 +123,11 @@ def current_scan(target: str, cfg: AppConfig) -> tuple[dict[str, Any], list[dict
         if same_date and (not snap["last_scan"] or (stored.get("last_scan") or "") > snap["last_scan"]):
             snap = {**MarketScanState().snapshot(), **stored}
             signals = saved.get("signals") or []
+    if screen:
+        with screen_state._lock:
+            if screen_state.scan_date == target and (screen_state.running or
+                    (screen_state.last_scan or "") >= (snap.get("last_scan") or "")):
+                snap, signals = screen_state.snapshot(), list(screen_state.signals)
     same_day = str(snap.get("scan_date")).replace("-", "") == target
     changed = same_day and snap["last_scan"] and snap.get("config_key") != scan_config_key(cfg)
     if not same_day or changed:
@@ -130,7 +136,7 @@ def current_scan(target: str, cfg: AppConfig) -> tuple[dict[str, Any], list[dict
     return snap, [s for s in signals if str(s.get("date")).replace("-", "")[:8] == target]
 
 
-def _date_fields() -> dict[str, Any]:
+def _date_fields(state: MarketScanState) -> dict[str, Any]:
     """当前扫描数据对应的交易日标注，供各返回分支复用。"""
     with state._lock:
         return {
@@ -420,6 +426,16 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
     受 enabled 开关控制（对应配置页「涨停回调」「强势续攻」），同一只票
     两个战法都命中时保留两条信号，由前端按战法区分。
     """
+    if rules.get("screen_preview"):
+        if not quote:
+            return None
+        name = quote.get("name") or name
+        if not pass_filter(code, name, quote["price"], mfilter)[0] or "退" in name:
+            return []
+        if mfilter.get("turnover_max") and not 0 < (quote.get("turnover") or 0) <= mfilter["turnover_max"]:
+            return []
+        if not (enabled.get("涨停回调") or enabled.get("强势续攻")) and quote["change_pct"] < 5:
+            return []
     hist = ds.stock_history(code, days=130)
     if hist is None or len(hist) < 40:
         return None
@@ -427,7 +443,7 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
         hist = ds.scan_bars(hist, eff, quote or {})
         if hist is None:
             return None
-    display_name = names.get(code) or name or code
+    display_name = (quote or {}).get("name") or names.get(code) or name or code
     if mfilter and not pass_filter(code, display_name, hist.iloc[-1]["close"], mfilter)[0]:
         return []
     d = mainwave.scan_indicators(hist, code, display_name, quote)
@@ -469,8 +485,9 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
     if t_max > 0 and metrics.get("turnover") is not None:
         try:
             if float(metrics["turnover"]) > t_max:
-                with state._lock:
-                    state.turnover_filtered += 1
+                job = screen_state if rules.get("screen_preview") else state
+                with job._lock:
+                    job.turnover_filtered += 1
                 return []
         except (TypeError, ValueError):
             pass
@@ -498,6 +515,8 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
         stage_label = {"trigger": "放量启动", "watch": "观察中"}.get(stage, "")
         rk = _rank_profile(d, sname, rank_lo, rank_hi) if rank_on else {}
         out.append({
+            **({"defense": res.get("defense"), "sealed": bool(cur["limit_up"]),
+                "limit_price": ds.limit_price(code, quote["pre_close"])} if rules.get("screen_preview") else {}),
             "code": code,
             "name": metrics["name"] or display_name,
             "strategy": sname,
@@ -527,11 +546,17 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
     return out
 
 
-def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any]:
+def scan_market(push_time: str | None = None, workers: int = 8, *, screen: bool = False) -> dict[str, Any]:
     """执行一次全市场扫描，返回命中的放量启动/观察中信号。
 
     push_time: 触发时点标记（如 '14:00'），仅用于记录，不影响筛选。
     """
+    return _run_scan(screen_state if screen else state, push_time, workers, screen)
+
+
+def _run_scan(state: MarketScanState, push_time: str | None, workers: int, screen: bool):
+    if screen and ds.effective_trading_date()["market_status"] != "trading":
+        return {"success": False, "error": "非交易时段"}
     with state._lock:
         if state.running:
             return {"success": False, "error": "扫描进行中，请稍后", **state.snapshot()}
@@ -578,7 +603,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                     "scanned": 0, "signal_count": 0, "trigger_count": 0,
                     "watch_count": 0, "signals": [], "market_regime": regime,
                     "note": f"大盘弱势（{regime['label']}，指数{regime['close']}<MA20{regime['ma']}），已暂停开新仓",
-                    **_date_fields(),
+                    **_date_fields(state),
                 }
             # half：主战法优先，强势续攻仅强市开启
             if cfg.market_regime.strong_requires_bull:
@@ -627,7 +652,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                             "market_regime": regime,
                             "note": (f"炸板闸门：昨日市场炸板率 {br:.1f}% > {br_max:g}%，"
                                      f"资金分歧极大（情绪冰点），暂停开新仓"),
-                            **_date_fields(),
+                            **_date_fields(state),
                         }
                 except Exception:  # noqa: BLE001
                     state.warnings.append("炸板率")
@@ -654,7 +679,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                         "market_regime": regime,
                         "note": (f"动量死区：市场5日动量 {mom:+.2f}% 位于 {lo_dz:g}%~{hi_dz:g}%"
                                  f"阴跌区间（无动能），暂停开新仓"),
-                        **_date_fields(),
+                        **_date_fields(state),
                     }
             except Exception:  # noqa: BLE001
                 state.warnings.append("动量")
@@ -711,7 +736,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                     "market_regime": regime,
                     "note": "涨停广度数据缺失，暂停开新仓" if today_zt is None else (f"情绪点火但广度不足（今日涨停 {today_zt} 家 < {breadth}，"
                              f"中位溢价 {ignition.get('median'):+.2f}% 属修复反弹非高潮），暂停开新仓"),
-                    **_date_fields(),
+                    **_date_fields(state),
                 }
         with state._lock:
             state.ignition = ignition
@@ -725,17 +750,23 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                 "market_regime": regime,
                 "note": (f"情绪未点火（{ignition.get('prev_date', '')} 涨停股今日中位溢价 "
                          f"{median:+.2f}% < {cfg.market_regime.ignition_threshold:g}%），暂停开新仓"),
-                **_date_fields(),
+                **_date_fields(state),
             }
 
-        raw_codes, pool_names, _ = ds.limit_up_pool_codes(
-            days=int(rules.get("limitup_lookback", 20)), end_date=eff["date"]
-        )
+        enabled = cfg.strategies.as_dict()
+        if screen and enabled.get("洗盘反包"):
+            # 反包首板可能从未进过涨停池。全市场先查批量报价，再为符合条件的股票加载日线。
+            pool_names = ds.stock_code_names()
+            raw_codes = [c for c in pool_names if _board_of(c) != "other"]
+        else:
+            raw_codes, pool_names, _ = ds.limit_up_pool_codes(
+                days=int(rules.get("limitup_lookback", 20)), end_date=eff["date"]
+            )
         if not raw_codes:
             return {
                 "success": False, "error": f"{eff['label']} 涨停池数据不可用（数据源限流），稍后重试",
                 "ignition": ignition,
-                **_date_fields(),
+                **_date_fields(state),
             }
 
         # 板块 / 价格筛选
@@ -760,12 +791,13 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                 "signals": [], "filtered_out": state.filtered_out,
                 "filter_reasons": reasons,
                 "degraded": ds.cache.is_degraded("fund_flow_map"),
-                **_date_fields(),
+                **_date_fields(state),
             }
 
-        flows = ds.fund_flow_map()
+        flows = {} if screen else ds.fund_flow_map()
         names = ds.stock_code_names()
-        enabled = cfg.strategies.as_dict()
+        if screen:
+            rules["screen_preview"] = True
 
         quotes = {} if eff["is_closed"] else ds.fresh_quote_map(codes, eff["date"])
         signals: list[dict[str, Any]] = []
@@ -788,7 +820,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
                 with state._lock:
                     state.scanned += 1
         if unavailable == len(codes):
-            return {"success": False, "error": f"{eff['label']} 缺少有效行情或连续日线，请稍后重试", **_date_fields()}
+            return {"success": False, "error": f"{eff['label']} 缺少有效行情或连续日线，请稍后重试", **_date_fields(state)}
 
         # 基本面关联与筛选（2026-11-25）：营收同比≥阈值的信号才推送（业绩缺失保留并标注）
         if getattr(cfg, "fundamental_filter", None) and cfg.fundamental_filter.enabled:
@@ -857,7 +889,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
             pass
         # 通达信指标标记（昨日已完成的鬼手抄底/减仓等，供前端展示联动）
         try:
-            latest = tdxwatch.latest_signals()
+            latest = tdxwatch.latest_signals(block=False) if screen else tdxwatch.latest_signals()
             close_date = prev if eff.get("market_status") in ("trading", "lunch") else eff["date"]
             by_code = latest.get("signals", {}) if str(latest.get("date")).replace("-", "") == close_date else {}
             for s in signals:
@@ -886,7 +918,7 @@ def scan_market(push_time: str | None = None, workers: int = 8) -> dict[str, Any
             "market_regime": regime,
             "ignition": ignition,
             "degraded": ds.cache.is_degraded("fund_flow_map"),
-            **_date_fields(),
+            **_date_fields(state),
         }
 
     try:

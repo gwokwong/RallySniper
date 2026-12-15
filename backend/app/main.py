@@ -778,14 +778,18 @@ def tdx_latest() -> dict[str, Any]:
 
 
 @app.get("/api/market/scan-status")
-def market_scan_status() -> dict[str, Any]:
+def market_scan_status(screen: bool = False) -> dict[str, Any]:
     """全市场扫描与双时点定时推送状态。"""
+    if screen:
+        return ok({"scan": market_scan.screen_state.snapshot()})
     return ok(scheduler.status())
 
 
 @app.post("/api/market/scan")
-def market_scan_now(push: bool = False) -> dict[str, Any]:
+def market_scan_now(push: bool = False, screen: bool = False) -> dict[str, Any]:
     """手动触发一次全市场扫描。push=true 时同时发站内通知与邮件。"""
+    if screen:
+        return ok(market_scan.scan_market(screen=True))
     if push:
         return ok(scheduler.run_market_push(datetime.now().strftime("%H:%M"), source="手动推送"))
     result = market_scan.scan_market()
@@ -795,11 +799,11 @@ def market_scan_now(push: bool = False) -> dict[str, Any]:
 
 
 @app.get("/api/market/signals")
-def market_signals() -> dict[str, Any]:
+def market_signals(screen: bool = False) -> dict[str, Any]:
     """仅展示当前有效交易日的结果。空命中也是一次有效扫描。"""
     eff = ds.effective_trading_date()
     cfg = market_scan.effective_config()
-    snap, signals = market_scan.current_scan(eff["date"], cfg)
+    snap, signals = market_scan.current_scan(eff["date"], cfg, screen=screen and eff["market_status"] == "trading")
     if not snap["scan_date"]:
         snap.update(scan_date=eff["date"], scan_date_label=eff["label"])
     if snap["running"]:
@@ -808,6 +812,7 @@ def market_signals() -> dict[str, Any]:
     last = {"saved_at": snap.get("last_saved_at"), "source": snap.get("last_source")}
     strategies = [key for key in ("洗盘反包", "涨停回调", "强势续攻") if cfg.strategies.as_dict().get(key)]
     return ok({"snapshot": snap, "signals": signals, "last": last, "strategies": strategies,
+               "interval_seconds": cfg.scan.trading_interval, "market_filter": cfg.market_filter.model_dump(),
                "run_mode": cfg.run_mode})
 
 
@@ -1132,9 +1137,28 @@ def duanban_latest(push: bool = False) -> dict[str, Any]:
 
 
 @app.get("/api/wzq/intraday")
-def intraday_wzq_status() -> dict[str, Any]:
+def intraday_wzq_status(screen: bool = False) -> dict[str, Any]:
     from . import intraday_wzq
-    return ok(intraday_wzq.status())
+    result = intraday_wzq.status()
+    if screen:
+        cfg = market_scan.effective_config()
+        mf = cfg.market_filter.model_dump()
+        items = []
+        for item in result["items"]:
+            if item["code"] in cfg.holdings or not market_scan.pass_filter(
+                    item["code"], item["name"], item.get("price"), mf)[0]:
+                continue
+            if item.get("actionable"):
+                turnover = item.get("turnover")
+                if mf["turnover_max"] and not 0 < (turnover or 0) <= mf["turnover_max"]:
+                    continue
+                if mainwave.vp_combo_should_skip(turnover, item.get("volume_ratio"), mf):
+                    continue
+                if mf["max_price"]:
+                    item = {**item, "max_buy": min(item["max_buy"], mf["max_price"])}
+            items.append(item)
+        result = {**result, "items": items}
+    return ok(result)
 
 
 @app.post("/api/wzq/intraday/scan")

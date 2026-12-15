@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import threading
 from typing import Any
 
 import numpy as np
@@ -31,6 +32,7 @@ from . import datasource as ds, notifications, notifier, replay, scanstore
 from .config import load_config
 
 _last: dict[str, Any] | None = None
+_rebuild_lock = threading.Lock()
 
 
 def _today_factors(today: str) -> dict[str, Any]:
@@ -38,6 +40,7 @@ def _today_factors(today: str) -> dict[str, Any]:
     bars = replay._load_bars()
     ld = nzt = first = prom = adv = dec = 0
     nzt_prev = 0
+    premiums = []
     vol_today = vol_prev = 0.0
     th_map = lambda c: 19.5 if c.startswith(("688", "689", "300", "301")) else 9.8
     for code, df in bars.items():
@@ -69,6 +72,8 @@ def _today_factors(today: str) -> dict[str, Any]:
                 first += 1
         if sealed[i_prev]:
             nzt_prev += 1
+            if np.isfinite(p[i_today]):
+                premiums.append(p[i_today])
             if sealed[i_today]:
                 prom += 1
         if ld_arr[i_today]:
@@ -78,7 +83,8 @@ def _today_factors(today: str) -> dict[str, Any]:
         elif p[i_today] < 0:
             dec += 1
     return {"ld": ld, "nzt": nzt, "nzt_prev": nzt_prev, "first": first, "prom": prom,
-            "adv": adv, "dec": dec, "vol_today": vol_today, "vol_prev": vol_prev}
+            "adv": adv, "dec": dec, "vol_today": vol_today, "vol_prev": vol_prev,
+            "premium": float(np.median(premiums)) if premiums else None}
 
 
 def build_panel(today: str | None = None) -> dict[str, Any]:
@@ -86,7 +92,7 @@ def build_panel(today: str | None = None) -> dict[str, Any]:
     cfg = load_config()
     reg = cfg.market_regime
     eff = ds.effective_trading_date()
-    today_raw = str(eff["date"])
+    today_raw = str(today or eff["date"]).replace("-", "")
     today = today_raw if "-" in today_raw else f"{today_raw[:4]}-{today_raw[4:6]}-{today_raw[6:8]}"
     f = _today_factors(today)
     if not f["vol_today"]:
@@ -95,8 +101,9 @@ def build_panel(today: str | None = None) -> dict[str, Any]:
     sent = replay.market_sentiment().get(today) or {}
     max_streak = int(sent.get("max_streak") or 0)
     bomb_today = sent.get("bomb_rate")
-    ign = ds.ignition_premium(today_raw, ttl=600)
-    prem = ign.get("median")
+    # 补算历史收盘时，用昨日封板股在目标日的收盘涨幅，不能混入今天的报价。
+    prem = (f["premium"] if today_raw != eff["date"] else
+            ds.ignition_premium(today_raw, ttl=600).get("median"))
     ad = f["adv"] / max(f["dec"], 1)
     vol_chg = (f["vol_today"] / f["vol_prev"] - 1) * 100 if f["vol_prev"] > 0 else None
     accel = f["nzt"] - f["nzt_prev"]
@@ -119,7 +126,10 @@ def build_panel(today: str | None = None) -> dict[str, Any]:
         reasons.append(f"等权5日动量 {mom5:+.2f}% ≤ {reg.momentum_dead_low:g}%（超跌反转区，黄金坑关注）")
     elif (prem is not None and prem < 0) or (bomb_today is not None and bomb_today > 45):
         state, coef = "退潮期", 0.25
-        reasons.append(f"点火溢价 {prem:+.2f}%<0 或 炸板率 {bomb_today}%>45%——情绪退潮")
+        if prem is not None and prem < 0:
+            reasons.append(f"点火溢价 {prem:+.2f}%<0，情绪退潮")
+        else:
+            reasons.append(f"炸板率 {bomb_today}%>45%，情绪退潮")
     elif (ad < 1) or (-20 < accel < 0) or f["ld"] >= 5:
         state, coef = "分歧期", 0.5
         if ad < 1:
@@ -172,9 +182,21 @@ def push() -> dict[str, Any]:
 
 
 def latest() -> dict[str, Any]:
-    if _last:
+    target = datetime.strptime(replay.completed_date(), "%Y%m%d").date().isoformat()
+    if _last and _last.get("date") == target:
         return _last
-    return scanstore.load("sentiment") or {"success": False, "error": "尚无面板（等 15:18 首次推送或手动触发）"}
+    with _rebuild_lock:
+        saved = scanstore.load("sentiment") or {}
+        panel = max((_last or {}, saved), key=lambda p: p.get("date", ""))
+        if panel.get("date") == target:
+            return panel
+        end = replay.cache_status()["end_date"]
+        if not end or end < target or replay._refreshing:
+            return {**panel, "error": f"日线截至 {end or '暂无'}，等待 {target} 收盘数据"}
+        result = build_panel(target)
+        if result.get("factors"):
+            scanstore.save("sentiment", result)
+        return result
 
 
 def status() -> dict[str, Any]:

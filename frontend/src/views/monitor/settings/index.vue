@@ -662,7 +662,7 @@
               <ElInputNumber v-model="config.strategy_rules.pullback_vol_ratio" :min="1" :max="5" :step="0.1" style="width:100%" />
             </ElFormItem>
             <p class="text-xs text-gray-400 mt-1">
-              缩量到位先发「观察中」，今日或昨日量比达标且未跌破涨停日最低价、站上10日线才发「放量启动」买点。跌破涨停日最低价则不再提醒。
+              缩量回踩最近涨停日最高价上方 2% 以内，先发「观察中」。板后任一天最低价跌破该高点即失效。今日或昨日量比达标且站上 10 日线再发「放量启动」。
             </p>
             <div class="rules-subtitle mt-3">强势续攻（缩量整理/不回头续板）</div>
             <ElRow :gutter="12">
