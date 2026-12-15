@@ -32,6 +32,7 @@
           trigger-on-focus
           style="width: 320px"
           @select="handleSelect"
+          @keyup.enter="handleAdd"
         >
           <template #default="{ item }">
             <div class="flex justify-between items-center">
@@ -45,7 +46,7 @@
           <span class="ml-1">添加</span>
         </ElButton>
         <span class="text-xs text-gray-400">
-          支持代码或名称搜索；添加后立即生效，自动盯盘同步使用
+          下拉选中即添加，或回车提交；粘贴纯代码也可直接点添加
         </span>
       </div>
     </ElCard>
@@ -412,7 +413,23 @@ async function querySearch(query: string, cb: (items: any[]) => void) {
 }
 
 function handleSelect(item: any) {
-  keyword.value = item.code
+  // 下拉选中即添加：省掉「先回填再点按钮」的第二步
+  if (item?.code) void addByCode(item.code, item.name)
+}
+
+async function addByCode(code: string, name?: string) {
+  if (!code || code.length !== 6) return
+  adding.value = true
+  try {
+    await monitorApi.watchlistAdd(code)
+    ElMessage.success(`已加入标的池：${name || code}`)
+    keyword.value = ''
+    await loadData(false)
+  } catch {
+    /* 请求层已提示（含重复添加） */
+  } finally {
+    adding.value = false
+  }
 }
 
 async function handleAdd() {
@@ -421,26 +438,16 @@ async function handleAdd() {
     ElMessage.warning('请输入股票代码或名称')
     return
   }
-  adding.value = true
-  try {
-    let code = text.replace(/\D/g, '').slice(-6)
-    if (code.length !== 6) {
-      const found = await monitorApi.watchlistSearch(text, 1)
-      code = found?.[0]?.code || ''
-    }
-    if (code.length !== 6) {
-      ElMessage.warning('未找到对应的 A 股股票')
-      return
-    }
-    await monitorApi.watchlistAdd(code)
-    ElMessage.success('已加入标的池')
-    keyword.value = ''
-    await loadData(false)
-  } catch {
-    /* 请求层已提示 */
-  } finally {
-    adding.value = false
+  let code = text.replace(/\D/g, '').slice(-6)
+  if (code.length !== 6) {
+    const found = await monitorApi.watchlistSearch(text, 1)
+    code = found?.[0]?.code || ''
   }
+  if (code.length !== 6) {
+    ElMessage.warning('未找到对应的 A 股股票')
+    return
+  }
+  await addByCode(code)
 }
 
 async function remove(row: WatchlistRow) {
