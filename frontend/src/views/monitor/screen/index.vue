@@ -196,7 +196,7 @@
     if (!status || failures.value.includes('卖出信号')) return '未连接'
     if (!status.enabled) return '未启用'
     if (!status.holdings.length) return '暂无持仓'
-    if (riskReady.value) return '盘中 / 尾盘确认'
+    if (riskReady.value) return '观察 / 预警 / 确认'
     return normalizeDate(status.scan_date) === market.value?.date
       ? `数据不全 ${status.checked_count ?? 0}/${status.holdings.length}`
       : '等待当日扫描'
@@ -356,7 +356,7 @@
       },
       {
         name: '持仓风控',
-        sub: '破位 / 尾盘拉板 / 高位缩量 / 下跌趋势涨停',
+        sub: '日内下跌 / 冲高回落 / 破位 / 涨停风险',
         unit: '当日提醒',
         icon: CircleCheck,
         tone: 'green',
@@ -724,7 +724,7 @@
         ></article
       >
       <article class="metric-card green"
-        ><div class="metric-label"><Umbrella />持仓风险提示<span>RISK GUARD</span></div
+        ><div class="metric-label"><Umbrella />持仓提醒<span>RISK GUARD</span></div
         ><div class="metric-value"
           >{{ riskReady ? sellData.length.toString().padStart(2, '0') : '—'
           }}<small>条当日提醒</small><CircleCheck class="metric-watermark" /></div
@@ -1061,7 +1061,13 @@
               class="trade-alert sell-alert"
               ><div class="alert-top"
                 ><span
-                  ><BottomRight />{{ item.exit_alert ? '要跑 · ' : '卖出' }}{{ item.level }}</span
+                  ><BottomRight v-if="item.level !== '观察'" />{{
+                    (item.price_stage ?? 0) >= 2
+                      ? '风险升级'
+                      : item.level === '观察'
+                        ? '持仓观察'
+                        : `${item.exit_alert ? '要跑 · ' : '卖出'}${item.level}`
+                  }}</span
                 ><time>{{ quoteTime(item.quote_time) || timeOnly(item.time) }}</time></div
               ><div class="alert-stock"
                 ><h3
@@ -1070,7 +1076,7 @@
               ><p>{{ item.reasons.join(' · ') }}</p
               ><div class="alert-date"
                 >{{ normalizeDate(item.date) || '日期未知' }} · {{ item.strategy }} ·
-                {{ item.level === '确认' ? '确认信号' : '盘中预警' }}</div
+                {{ item.level === '观察' ? '跟踪中' : item.level === '确认' ? '确认信号' : '盘中预警' }}</div
               ></article
             >
             <div v-if="!buyItems.length && !sellData.length" class="screen-empty alert-empty"

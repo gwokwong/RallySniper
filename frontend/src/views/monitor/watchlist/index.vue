@@ -71,7 +71,7 @@
         empty-text="标的池为空，先在上方添加股票"
       >
         <ElTableColumn type="index" label="#" width="50" />
-        <ElTableColumn label="股票" min-width="180">
+        <WatchlistColumn label="股票" min-width="180">
           <template #default="{ row }">
             <div class="stock-name font-medium" @click="openDetail(row)">
               {{ row.name }}
@@ -87,7 +87,7 @@
             </div>
             <div class="text-xs text-gray-400">{{ row.code }} · {{ row.date || '--' }}</div>
           </template>
-        </ElTableColumn>
+        </WatchlistColumn>
         <ElTableColumn label="最新价" width="110" align="right">
           <template #default="{ row }">{{ row.price ?? '--' }}</template>
         </ElTableColumn>
@@ -142,7 +142,7 @@
             <span v-else class="text-xs text-gray-400">暂无命中</span>
           </template>
         </ElTableColumn>
-        <ElTableColumn label="操作" width="270" align="center">
+        <WatchlistColumn label="操作" width="270" align="center">
           <template #default="{ row }">
             <ElButton link size="small" @click="openDetail(row)">详情</ElButton>
             <ElButton link size="small" :type="isHeld(row) ? 'warning' : 'success'" @click="toggleHeld(row)">
@@ -155,7 +155,7 @@
             <ElButton link size="small" :disabled="isLast(row)" @click="move(row, 1)">下移</ElButton>
             <ElButton link size="small" type="danger" @click="remove(row)">移除</ElButton>
           </template>
-        </ElTableColumn>
+        </WatchlistColumn>
       </ElTable>
       <p class="mt-3 text-xs text-gray-400">
         信号来自已启用的上涨/下跌战法。红涨绿跌；量比 = 当日成交量 / 前5日均量（盘中为近似值），红=放量、绿=缩量；换手率取最新日K数据。行情接口限流时价格显示“--”，不影响战法扫描。
@@ -289,11 +289,12 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElTableColumn } from 'element-plus'
 import { Search, Plus, Refresh } from '@element-plus/icons-vue'
 import { monitorApi, type WatchlistRow } from '@/api/monitor'
 import StockChart from './StockChart.vue'
 
+const WatchlistColumn = ElTableColumn<WatchlistRow>
 const route = useRoute()
 const rows = ref<WatchlistRow[]>([])
 const loading = ref(false)
@@ -340,18 +341,16 @@ const formatChange = (v: number | null) =>
 
 const isHeld = (row: WatchlistRow) => heldCodes.value.includes(row.code)
 // 持仓盈亏展示：无成本/无现价时不渲染标签；盈红亏绿（A股惯例）
-// 入参 any：ElTable 插槽行是 DefaultRow，全文件既有 isHeld(row) 调用同一约束（vue-tsc 基线报错不新增）
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const heldPnlPct = (row: any): number | null => {
+const heldPnlPct = (row: WatchlistRow): number | null => {
   const cost = heldCosts.value[row?.code]
   if (!cost || !row?.price) return null
   return ((row.price - cost) / cost) * 100
 }
-const heldPnlText = (row: any): string => {
+const heldPnlText = (row: WatchlistRow): string => {
   const v = heldPnlPct(row)
   return v == null ? '' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`
 }
-const heldPnlType = (row: any): 'danger' | 'success' =>
+const heldPnlType = (row: WatchlistRow): 'danger' | 'success' =>
   (heldPnlPct(row) ?? 0) >= 0 ? 'danger' : 'success'
 const isFirst = (row: WatchlistRow) => rows.value[0]?.code === row.code
 const isLast = (row: WatchlistRow) => rows.value[rows.value.length - 1]?.code === row.code

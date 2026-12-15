@@ -269,6 +269,11 @@ def strategy_candidates(hot: set[str] | None = None,
     return out
 
 
+def _large_low_turnover(amount: float, turnover: float | None) -> bool:
+    # 换手率单位为百分数，以成交均价估算流通市值。缺失时不作拦截。
+    return turnover is not None and 0 < turnover < 2 and amount * 100 / turnover >= 1000e8
+
+
 def technical_candidates(exclude: set[str], limit: int = 24,
                          hot: set[str] | None = None,
                          yzt: dict[str, int] | None = None,
@@ -331,7 +336,8 @@ def technical_candidates(exclude: set[str], limit: int = 24,
                 break
         if band_priority == 99:
             continue
-        if amt < MIN_AMOUNT:
+        turnover = _f(row.get(col["turnover"])) if col["turnover"] else None
+        if amt < MIN_AMOUNT or _large_low_turnover(amt, turnover):
             continue
         amount_yi = round(amt / 1e8, 2)
         if _is_weak_mao(code, pct, amount_yi):      # 弱杂毛硬滤（技术补位本就是负期望，杂毛加倍不推）
@@ -343,7 +349,7 @@ def technical_candidates(exclude: set[str], limit: int = 24,
             "code": code, "name": name, "price": price, "pct": round(pct, 2),
             "amount_yi": amount_yi,
             "vr": _f(row.get(col["vr"])) if col["vr"] else None,
-            "turnover": _f(row.get(col["turnover"])) if col["turnover"] else None,
+            "turnover": turnover,
             "signal": "技术补位", "days_ago": 0, "sig_score": 0,
             "pool": "technical", "band": band_label,
             "price_pen": max(0.0, price / PRICE_SOFT_MAX - 1),
@@ -467,7 +473,7 @@ def _blocked_buy_codes(trade_date: str) -> set[str]:
     codes.update(
         str(s.get("code", "")).zfill(6)
         for s in sellwatch.latest()
-        if str(s.get("date", "")).replace("-", "")[:8] == day and s.get("code")
+        if s.get("level") != "观察" and str(s.get("date", "")).replace("-", "")[:8] == day and s.get("code")
     )
     return codes
 
@@ -500,6 +506,8 @@ def compose(label: str) -> dict[str, Any] | None:
             for x in tech:
                 q = quotes.get(x["code"])
                 if not q or not lo <= q["change_pct"] < hi or (q.get("amount") or 0) < MIN_AMOUNT:
+                    continue
+                if _large_low_turnover(q["amount"], _f(q.get("turnover"))):
                     continue
                 amount_yi = round(q["amount"] / 1e8, 2)
                 if _is_weak_mao(x["code"], q["change_pct"], amount_yi) or _sealed(q, x["code"]):

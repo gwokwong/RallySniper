@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -237,6 +237,9 @@ class SellConfig(BaseModel):
     """持仓卖出风控：天量破位 + 20日线确认破位，盘中预警 + 尾盘确认。"""
 
     enabled: bool = Field(default=True, description="是否开启持仓卖出提醒")
+    price_alert_enabled: bool = Field(default=True, description="盘中每分钟检查日跌幅与冲高回落")
+    price_warn_pct: float = Field(default=3, ge=0.5, le=20, description="日跌幅或高点回落预警（%）")
+    price_escalate_pct: float = Field(default=5, ge=1, le=30, description="日跌幅或高点回落升级（%）")
     volume_surge_ratio: float = Field(default=4.5, ge=1.0, le=20,
                                       description="天量破位量比阈值（盘中用行情源量比，默认4.5）")
     ma20_buffer: float = Field(default=0.01, ge=0, le=0.1,
@@ -309,6 +312,12 @@ class SellConfig(BaseModel):
                                                  "5 年回测（9431 笔反包样本）全线劣于现行：现行配置 +1.44% → "
                                                  "关第3通道 +1.31%、再关第4通道 +0.99%、"
                                                  "加浮盈≥10%门槛 +1.37%，仅 2022 年例外。默认关，供实盘对照")
+
+    @model_validator(mode="after")
+    def check_price_alerts(self) -> SellConfig:
+        if self.price_escalate_pct <= self.price_warn_pct:
+            raise ValueError("升级幅度必须大于预警幅度")
+        return self
 
 
 class FundamentalFilterConfig(BaseModel):

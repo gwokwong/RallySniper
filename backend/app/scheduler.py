@@ -86,8 +86,9 @@ def run_daily_check() -> dict[str, Any]:
         checks.append(("数据源", False, str(exc)[:80]))
     try:
         cs = replay.cache_status()
-        checks.append(("K线缓存(回放)", cs["codes"] > 100,
-                       f"{cs['codes']} 只，覆盖至 {cs['end_date']}"))
+        expected = datetime.strptime(replay.completed_date(), "%Y%m%d").date().isoformat()
+        checks.append(("K线缓存(回放)", cs["codes"] > 100 and cs["end_date"] == expected,
+                       f"{cs['codes']} 只，覆盖至 {cs['end_date']}，应覆盖至 {expected}"))
     except Exception as exc:  # noqa: BLE001
         checks.append(("K线缓存(回放)", False, str(exc)[:80]))
     # 定时调度状态走本地 HTTP 自查：无论自检从服务进程还是独立进程触发，看到的都是服务真实状态
@@ -234,13 +235,9 @@ def _tdx_job() -> None:
         print(f"[scheduler] 通达信指标预警失败: {exc}")
 
 
-def _early_review_job() -> None:
+def _early_review_job(final: bool = False) -> None:
     """9:25撮合后、9:30开盘前复核买入候选。"""
-    try:
-        from . import auctionbuy
-        auctionbuy.check("review")
-    except Exception as exc:  # noqa: BLE001
-        print(f"[scheduler] 竞价复核失败: {exc}")
+    _run_auction_buy("review", "竞价复核", final)
 
 
 def _lunch_review_job() -> None:
@@ -513,21 +510,31 @@ def _lanban_evening_job() -> None:
         print(f"[scheduler] 烂板接力盘后失败: {exc}")
 
 
-def _lanban_auction_job() -> None:
+def _lanban_auction_job(final: bool = False) -> None:
     """撮合前统一竞价候选，包含烂板接力。"""
-    try:
-        from . import auctionbuy
-        auctionbuy.check("preview")
-    except Exception as exc:  # noqa: BLE001
-        print(f"[scheduler] 竞价提前提醒失败: {exc}")
+    _run_auction_buy("preview", "竞价候选", final)
 
 
-def _auction_buy_prepare_job() -> None:
+def _auction_buy_prepare_job(final: bool = False) -> None:
+    _run_auction_buy("prepare", "竞价候选预计算", final)
+
+
+def _run_auction_buy(phase: str, label: str, final: bool) -> None:
     try:
         from . import auctionbuy
-        auctionbuy.prepare()
+        result = auctionbuy.prepare() if phase == "prepare" else auctionbuy.check(phase)
+        if final and result.get("needs_prepare"):
+            result = auctionbuy.prepare()
+            if result.get("success"):
+                result = auctionbuy.check(phase)  # 再次校验窗口和报价时效
+        if result.get("success"):
+            return
+        reason = result.get("reason") or "、".join(result.get("errors", []))
     except Exception as exc:  # noqa: BLE001
-        print(f"[scheduler] 竞价候选预计算失败: {exc}")
+        reason = str(exc)[:200]
+    print(f"[scheduler] {label}失败: {reason}")
+    if final:
+        _system_email(f"【盘前异常】{label}失败", reason)
 
 
 def _schedule_auction_buy(cfg) -> None:
@@ -555,6 +562,7 @@ def _schedule_auction_buy(cfg) -> None:
             _scheduler.add_job(
                 fn, trigger=CronTrigger(day_of_week="mon-fri", hour=h, minute=m, timezone="Asia/Shanghai"),
                 id=jid if i == 0 else f"{jid}_retry", replace_existing=True,
+                kwargs={"final": i == len(times) - 1},
                 max_instances=1, coalesce=True, misfire_grace_time=15,
             )
 
@@ -566,8 +574,7 @@ def _war_map_job() -> None:
             return
         r = patternwatch.war_map()
         if not r.get("success"):
-            print(f"[scheduler] 作战地图失败: {r.get('error')}")
-            return
+            raise RuntimeError(r.get("error") or "作战地图生成失败")
         s = r.get("sentiment") or {}
         ghost_rows = []
         lines = [f"昨日（{r['prev_date']}）市场情绪：炸板率 {s.get('bomb_rate', '--')}%"
@@ -622,6 +629,7 @@ def _war_map_job() -> None:
         print(f"[scheduler] 作战地图已发送: {r['n_candidates']} 只候选")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 作战地图失败: {exc}")
+        _system_email("【盘前异常】作战地图失败", str(exc)[:200])
 
 def _wzq_job() -> None:
     """弱转强观察池：收盘后筛巨量炸板名单并推送（休市日跳过）。"""
@@ -632,6 +640,15 @@ def _wzq_job() -> None:
         print(f"[scheduler] 弱转强观察池: {r.get('total', '?')} 只")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 弱转强观察池失败: {exc}")
+
+
+def _repair_kline_job() -> None:
+    """晚间、次日盘前补查，已有最新完整日线时不重复拉取。"""
+    target = replay.completed_date()
+    end = replay.cache_status()["end_date"] or ""
+    if end.replace("-", "") < target:
+        result = replay.refresh(end_date=target)
+        print(f"[scheduler] K线补查 {end} → {target}: {result.get('message')}")
 
 
 def _cache_refresh_job() -> None:
@@ -1015,6 +1032,7 @@ def _mail_rows(signals: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]
         if kind == "yesterday":
             rows.append(s)
             continue
+        level = "风险升级" if s.get("price_stage", 0) >= 2 else s.get("level", "")
         rows.append({
             "code": s.get("code", ""),
             "name": s.get("name", ""),
@@ -1024,8 +1042,9 @@ def _mail_rows(signals: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]
             "volume_ratio": s.get("volume_ratio"),
             "turnover": s.get("turnover"),
             "net_inflow": s.get("net_inflow"),
-            "direction": "down", "strategy": s.get("strategy", ""),
-            "stage_label": f"{s.get('level', '')}·{s.get('strategy', '')}",
+            **({"stage": "watch"} if level == "观察" else {"direction": "down"}),
+            "strategy": s.get("strategy", ""),
+            "stage_label": f"{level}·{s.get('strategy', '')}",
             "reasons": s.get("reasons", []),
         })
     return rows
@@ -1047,32 +1066,36 @@ def run_yesterday_push(push_time: str, source: str = "系统定时") -> dict[str
     return {**result, "notice_id": notices["id"], "pushed_channels": pushed, "push_time": push_time}
 
 
-def run_sell_alert(mode: str) -> dict[str, Any]:
+def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
     """持仓卖出提醒：盘中预警 / 尾盘确认。
 
     用户要求卖出信号「至少通知 2 次」：尾盘确认命中后按 sell.notify_times
     （默认 2）连续发送多提醒（第1次完整理由 + 后续纪律复核），盘中预警为提前提示另算。
     """
-    result = sellwatch.scan(mode)
-    signals = result.get("signals", [])
-    if not signals:
+    result = sellwatch.scan(mode, price_only=price_only)
+    if not result.get("signals"):
         return result
+    watches = [s for s in result["signals"] if s.get("level") == "观察"]
+    signals = [s for s in result["signals"] if s.get("level") != "观察"]
     cfg = load_config()
     times = max(1, int(cfg.sell.notify_times)) if mode == "confirm" else 1
     # 信号验证闭环：卖出预警落盘（down 信号 r<0 算验证正确）
     try:
-        signalstore.record_batch(_mail_rows(signals, "sell"), source="sell")
+        if signals:
+            signalstore.record_batch(_mail_rows(signals, "sell"), source="sell")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 卖出信号落盘失败: {exc}")
     names = "、".join(f"{s['name']}({s['code']})" for s in signals[:10])
     pushed = 0
     titles: list[str] = []
-    for i in range(times):
+    for i in range(times if signals else 0):
         if mode == "confirm" and times > 1:
             label = "尾盘确认" if i == 0 else f"尾盘确认·第{i + 1}次提醒"
         else:
             label = "盘中预警" if mode == "intraday" else "尾盘确认"
         urgent = "要跑 · " if any(s.get("exit_alert") for s in signals) else ""
+        if any(s.get("price_stage", 0) >= 2 for s in signals):
+            label += "·风险升级"
         title = f"【持仓卖出{label}】{urgent}{len(signals)} 条风险信号"
         if i == 0:
             body = "\n".join(
@@ -1087,8 +1110,17 @@ def run_sell_alert(mode: str) -> dict[str, Any]:
         if cfg.notification:
             results = notifier.broadcast(cfg.notification, title, body, _mail_rows(signals, "sell"))
             pushed += sum(1 for r in results if r["success"])
+    if watches:
+        title = f"【持仓观察】高位缩量上涨 · {len(watches)} 只"
+        body = "\n".join(f"{s['name']}({s['code']}) {' + '.join(s['reasons'])}" for s in watches)
+        rows = _mail_rows(watches, "sell")
+        notifications.add(title, body, rows, kind="watch")
+        titles.append(title)
+        if cfg.notification:
+            results = notifier.broadcast(cfg.notification, title, body, rows)
+            pushed += sum(1 for r in results if r["success"])
     return {**result, "pushed_channels": pushed, "title": titles[0],
-            "notify_times": times, "notify_titles": titles}
+            "notify_times": len(titles), "notify_titles": titles}
 
 
 def _job(push_time: str, heartbeat: bool = False) -> None:
@@ -1139,23 +1171,28 @@ def _yesterday_job(push_time: str) -> None:
         print(f"[scheduler] {push_time} 昨日涨停简报失败: {exc}")
 
 
-def _sell_job(mode: str) -> None:
+def _sell_job(mode: str, *, minute_tick: bool = False) -> None:
     try:
-        # confirm 也加闸门：休市日行情源返回上一交易日快照，sent_keys 按自然日
-        # 重置会把上一交易日的确认信号在周末/节假日重复发（审计确认的缺口）
-        if ds.market_status()["status"] not in ("trading", "after_hours"):
-            return
-        run_sell_alert(mode)
+        market = ds.market_status()
+        if mode == "intraday":
+            if market["status"] != "trading":
+                return
+            # 这两分钟由 close_window 独立补扫，避免并发拉两遍行情。
+            if minute_tick and market["time"][:5] in ("14:56", "14:58"):
+                return
+            sell = load_config().sell
+            price_only = minute_tick and int(market["time"][3:5]) % sell.intraday_interval_minutes != 0
+            if price_only and not sell.price_alert_enabled:
+                return
+            run_sell_alert(mode, price_only=price_only)
+        elif market["status"] in ("trading", "after_hours"):
+            run_sell_alert(mode)
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 持仓卖出{mode}提醒失败: {exc}")
 
 
 def _close_window_job() -> None:
-    """尾盘补扫（14:56 / 14:58）：补上定时器永远覆盖不到的收盘三分钟。
-
-    `CronTrigger(minute="*/N")` + `hour="9-14"` 最晚只到 14:55，而 A 股 14:57
-    起进入收盘集合竞价（不可撤单），是当日**最后一个能卖出的窗口**——卖出
-    风控恰好在这个窗口没有一次扫描（2026-11-30 审计确认的缺口）。
+    """尾盘补扫（14:56 / 14:58）：这两分钟的持仓检查由这里完整执行。
 
     三个子任务都有各自的去重（sellwatch 的 sent_keys 按「日+模式+代码+策略」、
     ETF 的 _intraday_alerted 按「代码:方向」），重复调用只会补上漏掉的，不会刷屏。
@@ -1263,11 +1300,10 @@ def start() -> dict[str, Any]:
                 args=[t], id=f"yesterday_push_{hour}{minute}", max_instances=1, coalesce=True,
             )
         cfg = load_config()
-        interval = max(1, int(cfg.sell.intraday_interval_minutes))
         _scheduler.add_job(
             _sell_job,
-            trigger=CronTrigger(hour="9-14", minute=f"*/{interval}", timezone="Asia/Shanghai"),
-            args=["intraday"], id="sell_intraday", max_instances=1, coalesce=True,
+            trigger=CronTrigger(hour="9-11,13-14", minute="*", timezone="Asia/Shanghai"),
+            args=["intraday"], kwargs={"minute_tick": True}, id="sell_intraday", max_instances=1, coalesce=True,
         )
         ch, cm = cfg.sell.confirm_time.split(":")
         _scheduler.add_job(
@@ -1291,6 +1327,11 @@ def start() -> dict[str, Any]:
             _cache_refresh_job,
             trigger=CronTrigger(hour=int(kr_h), minute=int(kr_m), timezone="Asia/Shanghai"),
             id="kline_refresh", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _repair_kline_job,
+            trigger=CronTrigger(hour="8,20", minute=30, timezone="Asia/Shanghai"),
+            id="kline_repair", max_instances=1, coalesce=True, misfire_grace_time=300,
         )
         se_h, se_m = cfg.scan.signal_eval_time.split(":")
         _scheduler.add_job(
@@ -1484,11 +1525,10 @@ def refresh() -> dict[str, Any]:
         for job_id in ("sell_intraday", "sell_confirm"):
             if _scheduler.get_job(job_id):
                 _scheduler.remove_job(job_id)
-        interval = max(1, int(cfg.sell.intraday_interval_minutes))
         _scheduler.add_job(
             _sell_job,
-            trigger=CronTrigger(hour="9-14", minute=f"*/{interval}", timezone="Asia/Shanghai"),
-            args=["intraday"], id="sell_intraday", max_instances=1, coalesce=True,
+            trigger=CronTrigger(hour="9-11,13-14", minute="*", timezone="Asia/Shanghai"),
+            args=["intraday"], kwargs={"minute_tick": True}, id="sell_intraday", max_instances=1, coalesce=True,
         )
         ch, cm = cfg.sell.confirm_time.split(":")
         _scheduler.add_job(
@@ -1517,6 +1557,11 @@ def refresh() -> dict[str, Any]:
             _cache_refresh_job,
             trigger=CronTrigger(hour=int(kr_h), minute=int(kr_m), timezone="Asia/Shanghai"),
             id="kline_refresh", max_instances=1, coalesce=True,
+        )
+        _scheduler.add_job(
+            _repair_kline_job,
+            trigger=CronTrigger(hour="8,20", minute=30, timezone="Asia/Shanghai"),
+            id="kline_repair", max_instances=1, coalesce=True, misfire_grace_time=300, replace_existing=True,
         )
         if _scheduler.get_job("signal_eval"):
             _scheduler.remove_job("signal_eval")

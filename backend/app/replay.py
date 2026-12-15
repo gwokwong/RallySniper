@@ -161,6 +161,14 @@ def cache_status() -> dict[str, Any]:
             "refresh": dict(_refresh_progress)}
 
 
+def completed_date() -> str:
+    """最近一个已收盘交易日，盘中和午休不要求今天的日线。"""
+    eff = ds.effective_trading_date()
+    if eff["market_status"] in ("trading", "lunch"):
+        return eff["previous_date"]
+    return eff["date"]
+
+
 def refresh(end_date: str | None = None) -> dict[str, Any]:
     """增量刷新全市场K线缓存（后台线程，幂等）。"""
     global _refreshing
@@ -168,7 +176,6 @@ def refresh(end_date: str | None = None) -> dict[str, Any]:
         if _refreshing:
             return {"success": False, "message": "刷新进行中", "refresh": dict(_refresh_progress)}
         _refreshing = True
-    from .config import load_config
 
     def _run():
         global _refreshing
@@ -179,26 +186,34 @@ def refresh(end_date: str | None = None) -> dict[str, Any]:
             _refresh_progress.update({"done": 0, "total": len(codes),
                                       "started": datetime.now().isoformat(timespec="seconds"),
                                       "finished": None, "ok": 0, "fail": 0})
-            ed = end_date or datetime.now().strftime("%Y%m%d")
+            ed = (end_date or completed_date()).replace("-", "")
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
             def fetch_one(code: str) -> bool:
                 try:
                     hist = ds.stock_history(code, days=260)
-                    if hist is None or hist.empty:
+                    if hist is None or hist.empty or str(hist["date"].iloc[-1])[:10].replace("-", "") < ed:
                         return False
-                    hist.to_csv(CACHE_DIR / f"{code}.csv", index=False)
+                    path = CACHE_DIR / f"{code}.csv"
+                    tmp = path.with_suffix(".tmp")
+                    hist.to_csv(tmp, index=False)
+                    tmp.replace(path)
                     return True
                 except Exception:  # noqa: BLE001
                     return False
 
             with ThreadPoolExecutor(max_workers=6) as pool:
-                futs = {pool.submit(fetch_one, c): c for c in codes}
+                # 参考股决定交易日历，最后更新，避免刷新中断后误判全市场已完成。
+                futs = {pool.submit(fetch_one, c): c for c in codes if c != REF_CODE}
                 for fut in as_completed(futs):
                     _refresh_progress["done"] += 1
                     if fut.result():
                         _refresh_progress["ok"] += 1
                     else:
                         _refresh_progress["fail"] += 1
+            if REF_CODE in codes:
+                _refresh_progress["ok" if fetch_one(REF_CODE) else "fail"] += 1
+                _refresh_progress["done"] += 1
             invalidate()
             # 后台线程内预热内存索引（约数十秒），避免下一个用户请求同步承担全量加载
             try:

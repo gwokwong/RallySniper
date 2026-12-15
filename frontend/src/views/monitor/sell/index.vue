@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Timer } from '@element-plus/icons-vue'
 import { monitorApi, type SellSignal, type StockFlowItem } from '@/api/monitor'
+import { screenApi } from '@/api/screen'
+import { refreshDelay } from '../screen/signals'
 
 defineOptions({ name: 'SellRiskControl' })
 
@@ -13,6 +15,7 @@ const holdings = ref<any[]>([])
 const flowMap = ref<Record<string, StockFlowItem>>({})
 const plans = ref<any[]>([])
 const rules = ref<any>({
+  price_alert_enabled: true, price_warn_pct: 3, price_escalate_pct: 5,
   enabled: true, volume_surge_ratio: 5, ma20_buffer: 0.01,
   ma20_slope: -0.005, intraday_interval_minutes: 5, confirm_time: '14:50'
 })
@@ -27,18 +30,48 @@ const ruleText = computed(() =>
 
 const changeColor = (v: number) => v >= 0 ? '#c62828' : '#2e7d32'
 
+let timer: ReturnType<typeof setTimeout>
+let disposed = false
+let requestId = 0
+const syncFailed = ref(false)
+
+// 自动同步只读取监控结果，不重置正在编辑的规则，也不触发扫描。
+async function syncAlerts() {
+  clearTimeout(timer)
+  const id = ++requestId
+  const started = Date.now()
+  let delay = refreshDelay(null, 0)
+  try {
+    const [sigRes, statusRes, market] = await Promise.all([
+      screenApi.sell(), screenApi.sellStatus(), screenApi.market().catch(() => null)
+    ])
+    if (disposed || id !== requestId) return
+    delay = refreshDelay(market, Date.now() - started)
+    const changed = sigRes.signals.some(s => !signals.value.some(row => row.code === s.code))
+    signals.value = sigRes.signals
+    status.value = statusRes
+    syncFailed.value = false
+    if (changed) void loadFlow()
+  } catch {
+    if (id === requestId) syncFailed.value = true
+  } finally {
+    if (!disposed && !document.hidden && id === requestId) timer = setTimeout(syncAlerts, delay)
+  }
+}
+
+function onVisibilityChange() {
+  if (document.hidden) clearTimeout(timer)
+  else void syncAlerts()
+}
+
 async function loadData() {
   try {
-    const [sigRes, statusRes, holdRes, cfgRes, planRes] = await Promise.all([
-      monitorApi.sellSignals(), monitorApi.sellStatus(),
-      monitorApi.holdings(), monitorApi.getConfig(), monitorApi.positionsPlan()
+    const [, holdRes, cfgRes, planRes] = await Promise.all([
+      syncAlerts(), monitorApi.holdings(), monitorApi.getConfig(), monitorApi.positionsPlan().catch(() => null)
     ])
-    signals.value = sigRes?.signals || []
-    status.value = statusRes || {}
     holdings.value = holdRes?.rows || []
     plans.value = (planRes?.plans || []).filter((x: any) => x.success !== false)
     if (cfgRes?.sell) rules.value = { ...rules.value, ...cfgRes.sell }
-    await loadFlow()
   } catch { /* 请求层已提示 */ }
 }
 
@@ -89,6 +122,10 @@ const flowCostColor = (code: string) => {
 }
 
 async function saveRules() {
+  if (!(rules.value.price_escalate_pct > rules.value.price_warn_pct)) {
+    ElMessage.warning('升级幅度必须大于预警幅度')
+    return
+  }
   saving.value = true
   try {
     await monitorApi.putConfig({ sell: rules.value })
@@ -115,7 +152,15 @@ async function unreverse(code: string) {
   } catch { /* 请求层已提示 */ }
 }
 
-onMounted(loadData)
+onMounted(() => {
+  void loadData()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onUnmounted(() => {
+  disposed = true
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 </script>
 
 <template>
@@ -151,8 +196,14 @@ onMounted(loadData)
             <ElTag type="danger" size="small" effect="dark">仅标记持有后生效</ElTag>
           </div>
           <p class="text-sm text-gray-500 mt-2">
-            盘中每 {{ status.rules?.intraday_interval_minutes || 5 }} 分钟预警，
-            {{ status.rules?.confirm_time || '14:50' }} 尾盘按近收盘价确认。信号：天量破位 + 20日线确认破位。
+            <template v-if="status.enabled && status.rules?.price_alert_enabled">每分钟检查持仓报价，</template>
+            每 {{ status.rules?.intraday_interval_minutes || 5 }} 分钟检查量价和均线，
+            {{ status.rules?.confirm_time || '14:50' }} 尾盘确认。
+          </p>
+          <p v-if="syncFailed" class="text-sm text-red-600">提醒同步失败，当前显示上次结果</p>
+          <p v-else-if="status.enabled && status.last_price_check" class="text-xs text-gray-500">
+            最近自动检查 {{ status.last_price_check.slice(0, 19).replace('T', ' ') }}
+            <span v-if="status.missing_quotes?.length" class="text-red-600"> · 缺少有效报价 {{ status.missing_quotes.join('、') }}</span>
           </p>
         </div>
         <div class="flex gap-2 flex-wrap">
@@ -211,8 +262,29 @@ onMounted(loadData)
           </ElCol>
         </ElRow>
         <ElRow :gutter="12">
+          <ElCol :span="8">
+            <ElFormItem label="每分钟价格预警">
+              <ElSwitch v-model="rules.price_alert_enabled" />
+            </ElFormItem>
+          </ElCol>
+          <ElCol :span="8">
+            <ElFormItem label="预警幅度 (%)">
+              <ElInputNumber v-model="rules.price_warn_pct" :min="0.5" :max="20" :step="0.5" style="width:100%" />
+            </ElFormItem>
+          </ElCol>
+          <ElCol :span="8">
+            <ElFormItem label="升级幅度 (%)">
+              <ElInputNumber v-model="rules.price_escalate_pct" :min="1" :max="30" :step="0.5" style="width:100%" />
+            </ElFormItem>
+          </ElCol>
+        </ElRow>
+        <p class="text-xs text-gray-500 mb-3">
+          分别跟踪较昨收的跌幅和从日内高点的回落幅度。冲高回落要求日内最高涨幅先达到预警幅度。
+          同一股票每种风险每档每天提醒一次，跳档只报最高档。关闭后保留原有急跌和均线规则。
+        </p>
+        <ElRow :gutter="12">
           <ElCol :span="6">
-            <ElFormItem label="盘中扫描间隔(分)">
+            <ElFormItem label="完整扫描间隔(分)">
               <ElInputNumber v-model="rules.intraday_interval_minutes" :min="1" :max="30" style="width:100%" />
             </ElFormItem>
           </ElCol>
@@ -244,14 +316,16 @@ onMounted(loadData)
     <ElCard shadow="never">
       <template #header>
         <div class="flex items-center justify-between">
-          <span class="font-semibold">风险信号（{{ signals.length }}）</span>
-          <span class="text-xs text-gray-400 flex items-center gap-1"><Timer class="w-4 h-4" />盘中预警 / 尾盘确认分级推送</span>
+          <span class="font-semibold">持仓提醒（{{ signals.length }}）</span>
+          <span class="text-xs text-gray-400 flex items-center gap-1"><Timer class="w-4 h-4" />高位缩量上涨仅观察，后续两个交易日复查</span>
         </div>
       </template>
-      <ElTable :data="signals" stripe size="small" empty-text="暂无风险信号">
+      <ElTable :data="signals" stripe size="small" empty-text="暂无持仓提醒">
         <ElTableColumn label="级别" width="85">
           <template #default="{ row }">
-            <ElTag :type="row.level === '确认' ? 'danger' : 'warning'" size="small" effect="dark">{{ row.level }}</ElTag>
+            <ElTag :type="row.level === '观察' ? 'info' : row.level === '确认' || row.price_stage >= 2 ? 'danger' : 'warning'" size="small" effect="dark">
+              {{ row.price_stage >= 2 ? '风险升级' : row.level }}
+            </ElTag>
           </template>
         </ElTableColumn>
         <ElTableColumn label="时间" width="110">

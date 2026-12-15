@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pandas as pd
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import config, datasource as ds, sellwatch, tailpick, tdxwatch
 
@@ -44,16 +46,25 @@ class TailpickSellConflictTest(unittest.TestCase):
         quotes = {c: dict(price=10.4, pre_close=10, change_pct=4, high=high, amount=8e8,
                           quote_time='20261214144000') for c, high in
                   [('600001', 11), ('600002', 10.5), ('600003', 11), ('600004', 10.5)]}
+        quotes['600005'] = {**quotes['600004'], 'amount': 20e8, 'turnover': 1.01}
         hits = {c: [{'signal': '鬼手买进A'}] for c in ['600001', '600002']}
         for obj, name, value in [
             (tdxwatch, 'latest_signals', {'date': '20261214', 'signals': hits}),
             (tailpick, 'hot_board_codes', set()), (tailpick, 'yesterday_zt_streaks', {}),
-            (tailpick, 'technical_candidates', [{'code': '600003'}, {'code': '600004'}]),
+            (tailpick, 'technical_candidates', [{'code': '600003'}, {'code': '600004'}, {'code': '600005'}]),
             (tailpick, 'etf_advice', {'buy': [], 'dip': [], 'review': []}),
             (tailpick, '_trading', False), (ds, 'fresh_quote_map', quotes),
         ]:
             self.stack.enter_context(patch.object(obj, name, return_value=value))
         self.assertEqual([s['code'] for s in tailpick.compose('尾盘')['stocks']], ['600002', '600004'])
+
+    def test_technical_pool_skips_large_low_turnover_even_without_cap_field(self):
+        df = pd.DataFrame({'代码': ['600150', '601668', '600003', '600004'], '名称': ['甲','乙','丙','丁'],
+                           '最新价': [36.87, 4.84, 10., 12.], '涨跌幅': [3.10, 3.20, 4., 4.],
+                           '成交额': [30.4e8, 20.03e8, 5e8, 30e8], '换手率': [1.10, 1.01, 1., 2.5]})
+        with patch.object(ds, 'stock_spot', return_value=df):
+            rows = tailpick.technical_candidates(set(), hot=set(), yzt={})
+        self.assertEqual({row['code'] for row in rows}, {'600003', '600004'})
 
     def test_latest_hides_saved_stock_after_same_day_sell_alert(self):
         with tempfile.TemporaryDirectory() as tmp:

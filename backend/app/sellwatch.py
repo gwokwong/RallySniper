@@ -1,6 +1,6 @@
 """持仓卖出风控：仅对「已标记持有」的股票做盘中提醒。
 
-用户选定方案：天量破位 + 20日线确认破位，盘中预警 + 尾盘确认。
+- 日内下跌和冲高回落独立检查报价，盘中分档预警，不参与尾盘确认。
 - 天量破位：行情源量比 ≥ 阈值（默认5倍）且阴线、跌破前低或MA5；
 - 20日线：MA20 五日斜率向下 + 跌破超 1% 缓冲；盘中触碰先预警，
   尾盘（默认14:50）要求今日与昨日均有效跌破才发确认。
@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from . import datasource as ds
-from .config import effective_config, load_config
+from .config import SellConfig, effective_config, load_config
 
 
 class SellState:
@@ -28,6 +28,8 @@ class SellState:
         self.last_scan: str | None = None
         self.last_mode: str | None = None
         self.checked_codes: set[str] = set()
+        self.quoted_codes: set[str] = set()
+        self.last_price_check: str | None = None
         # 确认冷却：{code: (峰值价, 类型)}。同一波下跌确认过一次后，只要股价未收复峰值
         # （上涨超 cooldown_reset_pct 视为创新高、开启新一波），后续急跌只盘中预警，不再尾盘确认。
         self.confirm_peak: dict[str, tuple[float, str]] = {}
@@ -121,7 +123,7 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
         # 低估3~4倍，导致天量破位盘中漏报（2026-11-21 审计确认的缺口）。
         frac = 1.0
         if mode == "intraday":
-            now = datetime.now()
+            now = datetime.now(ZoneInfo("Asia/Shanghai"))
             t = now.time()
             if t >= datetime.strptime("13:00", "%H:%M").time():
                 mins = 120 + (now.hour * 60 + now.minute - 13 * 60)
@@ -139,7 +141,7 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
         "quote_time": quote.get("quote_time"), "change_pct": round(pct, 2) if pct is not None else None, "volume_ratio": round(vr, 2),
         # 信号日期按数据交易日，休市时不再是自然日
         "date": f"{eff['date'][:4]}-{eff['date'][4:6]}-{eff['date'][6:]}",
-        "time": datetime.now().strftime("%H:%M"),
+        "time": datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%H:%M"),
     }
 
     # 1) 天量破位：量比达标 + 阴线 + 破前低或MA5
@@ -190,16 +192,11 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
                     "level": "确认" if mode == "confirm" else "预警",
                     "reasons": reasons})
 
-    # 3) 双通道：盘中急跌预警 + 尾盘破MA10确认
-    #    背景：连板股急跌时 MA20 远在下方，等收盘破 MA20 已滞后2~3日、亏损扩大。
-    #    盘中：当日跌幅≥rapid_drop_pct 立即预警（不等均线破位）；
-    #    尾盘：① 急跌确认——当日跌幅≥rapid_drop_pct且收阴（急跌本身即信号，不必等MA10）；
-    #          ② 破MA10确认——收盘破MA10且当日跌幅≥ma10_break_drop_pct且收阴。
+    # 3) 盘中急跌由报价通道独立检查，尾盘保留缩量跌停和 MA10 确认。
     rapid_enabled = bool(rules.get("rapid_drop_enabled", True))
-    rapid_pct = float(rules.get("rapid_drop_pct", 0.08))
     ma10_enabled = bool(rules.get("ma10_break_enabled", True))
     ma10_drop = float(rules.get("ma10_break_drop_pct", 0.05))
-    drop = abs(pct) if pct is not None else 0.0
+    drop = max(0.0, -(pct or 0.0))
 
     # 浮盈分档（2026-11-21）：厚利票放宽急跌阈值 + 10日线移动止盈，让主升浪跑完。
     # 基准档：急跌8%、缩量跌停9.5%；厚利档（浮盈≥15%）：急跌12%、缩量11.5%、破MA10即确认。
@@ -207,24 +204,13 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
     tier_on = bool(rules.get("tier_enabled", True))
     thick = bool(tier_on and cost and cost > 0 and profit_pct >= float(rules.get("tier_profit_pct", 0.30)) * 100)
     if thick:
-        rapid_pct = float(rules.get("tier_rapid_pct", 0.12))
         shrink_drop = float(rules.get("tier_shrink_drop", 0.115))
         trail_ma10 = bool(rules.get("tier_ma10_trail", True))
     else:
         shrink_drop = float(rules.get("shrink_limit_drop", 0.095))
         trail_ma10 = False
 
-    if mode == "intraday":
-        # 盘中急跌：跌幅达标即预警，与均线是否破位无关
-        if rapid_enabled and drop >= rapid_pct * 100 and is_yin:
-            out.append({**common, "strategy": "急跌破位",
-                        "level": "预警",
-                        "reasons": [
-                            f"盘中急跌{(pct or 0):+.2f}%，达急跌阈值{rapid_pct * 100:g}%",
-                            f"现价{cur:.2f}，MA10={ma10:.2f}，MA20={ma20:.2f}",
-                            "盘中预警，尾盘再确认",
-                        ]})
-    else:  # confirm
+    if mode == "confirm":
         # 急跌确认收紧（用户 2026-11-21 决策）：放量急跌多为强势票洗盘，缩量跌停才是趋势末端。
         # 原「单日急跌≥8%且收阴即确认」对金健9/15、万向9/3/9/10/9/24等洗盘日误报，改为：
         #   缩量跌停通道（量比≤shrink_limit_ratio 且跌幅≥shrink_limit_drop 且收阴）或 破MA10确认。
@@ -267,8 +253,8 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
             else:
                 break
         if consec >= ma10_consec_n:
-            reasons = [f"连续{consec}天收盘跌破MA10({ma10:.2f})，趋势转弱"]
-            reasons.append("尾盘确认，按纪律执行")
+            reasons = [f"连续{consec}个交易日低于MA10({ma10:.2f})，趋势转弱"]
+            reasons.append("尾盘确认，按纪律执行" if mode == "confirm" else "今日按盘中价暂计，待尾盘确认")
             out.append({**common, "strategy": "MA10连续破位",
                         "level": "确认" if mode == "confirm" else "预警",
                         "reasons": reasons})
@@ -317,7 +303,7 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
                 prev_touch = is_touch
             if touch_cnt >= touch_th:
                 reasons = [f"30日内涨停后已{touch_cnt}次回踩MA10({ma10:.2f})，护盘次数达极限"]
-                reasons.append("尾盘确认，按纪律执行")
+                reasons.append("尾盘确认，按纪律执行" if mode == "confirm" else "盘中预警，待尾盘确认")
                 out.append({**common, "strategy": "首板回踩MA10极限",
                             "level": "确认" if mode == "confirm" else "预警",
                             "reasons": reasons})
@@ -365,9 +351,37 @@ def _evaluate(code: str, name: str, quote: dict[str, Any],
     return out
 
 
+def _shrink_watch(q: dict, hist: pd.DataFrame) -> str | None:
+    """当日用实时量比，随后两个交易日用已收盘日线还原缩量信号。"""
+    closes = pd.to_numeric(hist["close"].tail(61), errors="coerce")
+    if len(closes) < 59 or not (closes > 0).all():
+        return None
+    adjusted = closes * (q["pre_close"] / closes.iloc[-1])
+    pos = pd.Series([*adjusted.tail(59), q["price"]]).rank(pct=True).iloc[-1]
+    if pos < 0.8:
+        return None
+    vr = _f(q.get("volume_ratio"))
+    if vr is not None and 0 < vr < 1:
+        return f"近60日价格分位 {pos:.1%}，涨幅 {q['change_pct']:+.2f}%，量比 {vr:.2f}，观察延续性"
+    if "volume" not in hist:
+        return None
+    dates = ds._trading_dates_back(3)
+    for ago in (1, 2):
+        day = str(hist["date"].iloc[-ago])[:10]
+        if len(dates) < ago + 1 or day.replace("-", "") != dates[-ago-1]:
+            break
+        window = adjusted.iloc[:len(adjusted) - ago + 1].tail(60)
+        if len(window) < 60 or not window.iloc[-2] < window.iloc[-1] <= q["price"]:
+            continue
+        vols = pd.to_numeric(hist["volume"].iloc[:len(hist) - ago + 1].tail(6), errors="coerce")
+        if (vols > 0).all() and vols.iloc[-1] < vols.iloc[:-1].mean() and window.rank(pct=True).iloc[-1] >= 0.8:
+            return f"{day} 高位缩量上涨，跟踪第 {ago} 个交易日，当前60日价格分位 {pos:.1%}"
+    return None
+
+
 def _exit_alerts(code: str, name: str, q: dict, hist: pd.DataFrame | None, mode: str,
                  slope_limit: float) -> list[dict]:
-    """三条独立的持仓离场纪律，趋势只看涨停前已完成的日线。"""
+    """涨停离场纪律优先，单纯高位缩量上涨只观察。"""
     stamp = q.get("quote_time", "")
     if len(stamp) != 14 or not "093000" <= stamp[8:] <= "150000" or q["price"] <= q["pre_close"]:
         return []
@@ -389,14 +403,6 @@ def _exit_alerts(code: str, name: str, q: dict, hist: pd.DataFrame | None, mode:
                 alerts.append({**common, "strategy": "下跌趋势涨停", "reasons": [
                     f"要跑：前一交易日收盘 {closes.iloc[-1]:.2f} 低于 MA20 {ma20:.2f}，"
                     f"MA20 五日斜率 {slope:.2%}，当前封涨停 {price:.2f} 元"]})
-    if vr is not None and 0 < vr < 1 and hist is not None and len(hist) >= 59:
-        closes = hist["close"].tail(59).astype(float)
-        if (closes > 0).all():
-            rank = (closes * (q["pre_close"] / closes.iloc[-1])).tolist() + [price]
-            pos = pd.Series(rank).rank(pct=True).iloc[-1]
-            if pos >= 0.8:
-                alerts.append({**common, "strategy": "高位缩量上涨", "reasons": [
-                    f"要跑：近60日价格分位 {pos:.1%}，涨幅 {q['change_pct']:+.2f}%，量比 {vr:.2f} < 1"]})
     if stamp[8:] >= "143000" and sealed:
         try:
             pool = ds.limit_up_pool_detail(stamp[:8], ttl=30)
@@ -408,10 +414,46 @@ def _exit_alerts(code: str, name: str, q: dict, hist: pd.DataFrame | None, mode:
                     f"要跑：{at} 首次封板，当前仍封在涨停价 {price:.2f} 元"]})
         except (ValueError, RuntimeError):
             pass  # 缺少可靠首封时间，不能把早盘封板当尾盘拉板。
+    if not alerts and hist is not None and (reason := _shrink_watch(q, hist)):
+        alerts.append({**common, "strategy": "高位缩量上涨", "level": "观察",
+                       "exit_alert": False, "reasons": [reason]})
     return alerts
 
 
-def scan(mode: str = "intraday", *, preview: bool = False) -> dict[str, Any]:
+def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float | None) -> list[dict]:
+    """仅使用已校验的盘中报价。两种风险分别取当前最高档，跳档时不补发低档。"""
+    stamp = q["quote_time"]
+    cur, pre = q["price"], q["pre_close"]
+    warn, escalate = rules.price_warn_pct, rules.price_escalate_pct
+    alerts = []
+
+    def add(strategy, stage, reason):
+        alerts.append({
+            "code": code, "name": name, "price": cur, "change_pct": q["change_pct"],
+            "volume_ratio": _f(q.get("volume_ratio")), "quote_time": stamp,
+            "date": f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}", "time": f"{stamp[8:10]}:{stamp[10:12]}",
+            "level": "预警", "strategy": strategy, "price_stage": stage,
+            "reasons": [reason, "盘中风险升级" if stage > 1 else "盘中首次预警"],
+        })
+
+    thick = rules.tier_enabled and cost and cost > 0 and cur >= cost * (1 + rules.tier_profit_pct)
+    rapid = 100 * (rules.tier_rapid_pct if thick else rules.rapid_drop_pct)
+    drop = -q["change_pct"]
+    if rules.rapid_drop_enabled and drop >= rapid:
+        add("急跌破位", 3, f"昨收 {pre:.2f}，现价 {cur:.2f}，盘中急跌 {drop:.2f}%，达到 {rapid:g}% 阈值")
+    elif rules.price_alert_enabled and drop >= warn:
+        add("日内下跌", 2 if drop >= escalate else 1, f"昨收 {pre:.2f}，现价 {cur:.2f}，下跌 {drop:.2f}%")
+    high = _f(q.get("high"))
+    if (rules.price_alert_enabled and high and cur <= high < float("inf")
+            and round((high / pre - 1) * 100, 2) >= warn):
+        pullback = round((1 - cur / high) * 100, 2)
+        if pullback >= warn:
+            add("冲高回落", 2 if pullback >= escalate else 1,
+                f"日内高点 {high:.2f}，现价 {cur:.2f}，回落 {pullback:.2f}%，较昨收 {q['change_pct']:+.2f}%")
+    return alerts
+
+
+def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = False) -> dict[str, Any]:
     """mode=intraday 盘中预警；mode=confirm 尾盘确认。"""
     cfg = effective_config()
     rules = cfg.sell.model_dump()
@@ -429,11 +471,11 @@ def scan(mode: str = "intraday", *, preview: bool = False) -> dict[str, Any]:
     today = eff["date"]
     quotes = ds.fresh_quote_map(holdings, today)
     checked: set[str] = set()
-    names = ds.stock_code_names()
+    names = {} if price_only else ds.stock_code_names()
     # 强市放宽卖出（默认关）：只有开启时才取大盘环境，避免每轮多打一次指数请求
     bull = False
     bull_label = None
-    if cfg.sell.bull_relax_enabled:
+    if mode == "confirm" and cfg.sell.bull_relax_enabled:
         try:
             reg = ds.market_regime(ma_period=cfg.market_regime.ma_period,
                                    slope_lookback=cfg.market_regime.slope_lookback,
@@ -460,7 +502,11 @@ def scan(mode: str = "intraday", *, preview: bool = False) -> dict[str, Any]:
                 state.confirm_peak.pop(code, None)
         try:
             cost = cfg.holding_costs.get(code)
-            name = names.get(code, q.get("name", code))
+            name = names.get(code) or q.get("name") or code
+            if mode == "intraday" and eff["market_status"] == "trading":
+                found.extend(_price_alerts(code, name, q, cfg.sell, cost))
+            if price_only:
+                continue
             hist = _completed_history(code)
             if today == eff.get("session_date", today):
                 found.extend(_exit_alerts(code, name, q, hist, mode, cfg.sell.ma20_slope))
@@ -474,11 +520,25 @@ def scan(mode: str = "intraday", *, preview: bool = False) -> dict[str, Any]:
     with state._lock:
         if state.sent_date != today:
             state.sent_keys.clear()
+            state.checked_codes.clear()
+            state.quoted_codes.clear()
+            state.last_price_check = None
             state.sent_date = today
+        if mode == "intraday" and eff["market_status"] == "trading" and not preview:
+            state.last_price_check = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+            state.quoted_codes = set(quotes)
         fresh = []
+        risk_codes = {s["code"] for s in found if s["level"] != "观察"}
         for sig in found:
-            key = f"{today}:{mode}:{sig['code']}:{sig['strategy']}"
-            if key in state.sent_keys:
+            keys = [f"{today}:{mode}:{sig['code']}:{sig['strategy']}"]
+            if sig["level"] == "观察":
+                if sig["code"] in risk_codes:
+                    continue
+                keys = [f"{today}:watch:{sig['code']}:{sig['strategy']}"]
+            if stage := sig.get("price_stage"):
+                channel = "回落" if sig["strategy"] == "冲高回落" else "跌幅"
+                keys = [f"{today}:{mode}:{sig['code']}:{channel}:{n}" for n in range(1, stage + 1)]
+            if keys[-1] in state.sent_keys:
                 continue
             # 冷却期：尾盘确认信号若本票已确认过、且现价未收复下跌前峰值（即同一波下跌），
             # 只保留盘中预警、不再重复发尾盘确认（避免连续多日 2 站内+2 邮件轰炸）。
@@ -494,16 +554,17 @@ def scan(mode: str = "intraday", *, preview: bool = False) -> dict[str, Any]:
                     continue
                 state.confirm_peak[code] = (float(sig.get("peak") or price), price)
             if not preview:
-                state.sent_keys.add(key)
+                state.sent_keys.update(keys)
             fresh.append(sig)
         # 手动扫描只更新展示，不占用自动推送的去重或冷却。正式触发时覆盖同一条预览。
         def row_key(row):
             return row["date"], row["code"], row["strategy"], row["level"]
-        keys = {row_key(row) for row in fresh}
-        state.signals = (fresh + [row for row in state.signals if row_key(row) not in keys])[:100]
-        state.last_scan = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
-        state.last_mode = mode
-        state.checked_codes = checked
+        fresh_keys = {row_key(row) for row in fresh}
+        state.signals = (fresh + [row for row in state.signals if row_key(row) not in fresh_keys])[:100]
+        if not price_only:
+            state.last_scan = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+            state.last_mode = mode
+            state.checked_codes = checked
         result["new_count"] = len(fresh)
         result["signals"] = fresh
         result["degraded"] = ds.cache.is_degraded("stock_spot")
@@ -525,10 +586,16 @@ def status() -> dict[str, Any]:
     with state._lock:
         snapshot = state.snapshot()
         snapshot["scan_date"] = state.sent_date
-        snapshot["checked_count"] = len(state.checked_codes.intersection(map(_normalize, cfg.holdings)))
+        holdings = set(map(_normalize, cfg.holdings))
+        checked = state.checked_codes & holdings
+        if state.last_price_check:
+            checked &= state.quoted_codes
+        snapshot["checked_count"] = len(checked)
+        snapshot["last_price_check"] = state.last_price_check
+        snapshot["missing_quotes"] = sorted(holdings - state.quoted_codes)
     return {**snapshot, "enabled": cfg.sell.enabled, "holdings": list(cfg.holdings),
             "rules": cfg.sell.model_dump(), "run_mode": cfg.run_mode,
-            "times": ["盘中每5分钟", cfg.sell.confirm_time]}
+            "times": [f"盘中每{cfg.sell.intraday_interval_minutes}分钟", cfg.sell.confirm_time]}
 
 
 def position_plan(code: str, cost: float) -> dict[str, Any]:

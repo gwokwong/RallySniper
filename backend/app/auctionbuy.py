@@ -197,7 +197,7 @@ def check(phase):
     with _lock:
         state = scanstore.load("auction_buy") or {}
         if state.get("date") != now.strftime("%Y-%m-%d"):
-            return {"success": False, "reason": "今日候选未预计算，暂停提醒"}
+            return {"success": False, "needs_prepare": True, "reason": "今日候选未预计算，暂停提醒"}
         phases = state.setdefault("phases", {})
         report = phases.get(phase)
         if report and not report.get("delivered"):

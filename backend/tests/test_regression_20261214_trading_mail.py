@@ -53,6 +53,20 @@ class MailScheduleTest(unittest.TestCase):
             scheduler.refresh()
         self.assertEqual(self.rotate.call_count, 3)
 
+    def test_sell_minute_job_after_start_and_refresh(self):
+        self.clock.strptime.side_effect = datetime.strptime
+        with patch.object(scheduler, 'run_sell_alert') as alert:
+            for _ in range(2):
+                job = scheduler._scheduler.get_job('sell_intraday')
+                instant = datetime.fromisoformat('2026-12-15T10:00:02+08:00')
+                self.assertEqual(job.trigger.get_next_fire_time(None, instant).strftime('%H:%M'), '10:01')
+                for day in ('2026-12-13', '2026-10-01', '2026-12-15'):
+                    self.clock.now.return_value = datetime.fromisoformat(day + 'T10:01:00+08:00')
+                    job.func(*job.args, **job.kwargs)
+                alert.assert_called_once_with('intraday', price_only=True)
+                alert.reset_mock()
+                scheduler.refresh()
+
     def test_manual_push_still_available(self):
         self.clock.now.return_value = datetime(2026, 12, 13, 10)
         self.cfg.notification = [config.NotifierConfig(enabled=True)]

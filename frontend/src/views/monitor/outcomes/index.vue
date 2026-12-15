@@ -51,17 +51,17 @@ const fmtPrice = (v?: number | null) => (v === null || v === undefined ? '--' : 
 const dirTag = (d: string) => (d === 'down' ? 'warning' : 'danger')
 const dirLabel = (d: string) => (d === 'down' ? '卖出预警' : '买入信号')
 const statusTag = (s?: string) =>
-  ({ resolved: 'success', pending: 'warning', no_data: 'info' })[s || 'pending'] || 'info'
+  ({ resolved: 'success', pending: 'warning', no_data: 'info' } as const)[s || 'pending'] || 'info'
 const statusLabel = (s?: string) =>
   ({ resolved: '已验证', pending: '待验证', no_data: '无数据' })[s || 'pending'] || s
 
 /** 分 horizon 统计卡 */
 const horizonCards = computed(() => {
-  const hz = summary.value?.horizons || {}
+  const hz = summary.value?.horizons
   return [
-    { key: 't1', label: 'T+1', stat: hz.t1 },
-    { key: 't5', label: 'T+5', stat: hz.t5 },
-    { key: 't10', label: 'T+10', stat: hz.t10 }
+    { key: 't1', label: 'T+1', stat: hz?.t1 },
+    { key: 't5', label: 'T+5', stat: hz?.t5 },
+    { key: 't10', label: 'T+10', stat: hz?.t10 }
   ].map((x) => ({
     ...x,
     n: x.stat?.n || 0,

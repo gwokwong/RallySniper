@@ -854,6 +854,7 @@ def stock_history(code: str, days: int = 130, ttl: int = 1800) -> pd.DataFrame |
 
     def fetch() -> pd.DataFrame | None:
         # 1) 东财历史（新接口名 stock_zh_a_hist_em，走 push2his，列名全）
+        stale = None
         em = find_function("stock_zh_a_hist_em", "stock_zh_a_hist")
         if em:
             try:
@@ -866,7 +867,9 @@ def stock_history(code: str, days: int = 130, ttl: int = 1800) -> pd.DataFrame |
                 df = em[0](**kwargs)
                 norm = _normalize_history(df, "em")
                 if norm is not None and len(norm) >= 30:
-                    return norm
+                    if intraday or str(norm["date"].iloc[-1])[:10].replace("-", "") >= end:
+                        return norm
+                    stale = norm  # 盘后、盘前主源仍缺最新收盘日时，继续查腾讯。
             except Exception as exc:  # noqa: BLE001
                 print(f"[datasource] 东财历史K线 {code} 失败: {str(exc)[:80]}")
 
@@ -883,10 +886,12 @@ def stock_history(code: str, days: int = 130, ttl: int = 1800) -> pd.DataFrame |
                 df = tx[0](**kwargs)
                 norm = _normalize_history(df, "tx")
                 if norm is not None and len(norm) >= 30:
+                    if stale is not None and str(norm["date"].iloc[-1])[:10] <= str(stale["date"].iloc[-1])[:10]:
+                        return stale
                     return norm
             except Exception as exc:  # noqa: BLE001
                 print(f"[datasource] 腾讯历史K线 {code} 失败: {str(exc)[:80]}")
-        return None
+        return stale
 
     return cache.get_or_fetch(f"hist_{code}_{end}_{days}_{intraday}", ttl, fetch)
 

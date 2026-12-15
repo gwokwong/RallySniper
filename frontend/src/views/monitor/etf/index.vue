@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, type TabPaneName } from 'element-plus'
 import { monitorApi } from '@/api/monitor'
 import type {
   EtfAuctionItem,
@@ -250,7 +250,7 @@ const advTag = (a?: string): 'danger' | 'success' | 'warning' | 'info' =>
 const advLabel = (a?: string) =>
   ({ buy: '可布局', sell: '减仓', watch: '观察', hold: '中性', avoid: '回避' })[a || 'hold'] || '—'
 
-const onTabChange = (tab: string) => {
+const onTabChange = (tab: TabPaneName) => {
   if (tab === 'hot') loadHotlist()
 }
 
@@ -274,7 +274,7 @@ const retColor = (v?: number | null) =>
 const fmtRet = (v?: number | null) =>
   v === null || v === undefined ? '--' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
 const outTag = (o?: string) =>
-  ({ resolved: 'success', pending: 'warning', no_data: 'info' })[o || 'pending'] || 'info'
+  ({ resolved: 'success', pending: 'warning', no_data: 'info' } as const)[o || 'pending'] || 'info'
 const outLabel = (o?: string) =>
   ({ resolved: '已验证', pending: '待验证', no_data: '无数据' })[o || 'pending'] || '--'
 

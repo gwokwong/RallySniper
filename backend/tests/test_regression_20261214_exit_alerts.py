@@ -85,7 +85,7 @@ class ExitAlerts(unittest.TestCase):
             self.assertIn('测试', text)
             self.assertIn('000668', text)
             self.assertIn('尾盘拉涨停', text)
-            self.assertIn('高位缩量上涨', text)
+            self.assertNotIn('高位缩量上涨', text)
             self.assertIn('下跌趋势涨停', text)
             self.assertIn('要跑', text)
             self.assertIn('14:35', text)
@@ -128,6 +128,17 @@ class ExitAlerts(unittest.TestCase):
         sw.scan()
         self.assertEqual(sw.status()['checked_count'], 0)
 
+    def test_minute_quote_loss_and_recovery_after_full_scan(self):
+        sw.scan()
+        self.assertEqual(sw.status()['checked_count'], 1)
+        self.q['quote_time'] = '20261214144000'
+        sw.scan(price_only=True)
+        self.assertEqual(sw.status()['missing_quotes'], ['000668'])
+        self.assertEqual(sw.status()['checked_count'], 0)
+        self.q['quote_time'] = '20261214144500'
+        sw.scan(price_only=True)
+        self.assertEqual(sw.status()['checked_count'], 1)
+
     def test_late_first_seal_alone(self):
         r = scheduler.run_sell_alert('intraday')
         self.assertEqual([x['strategy'] for x in r['signals']], ['尾盘拉涨停'])
@@ -165,17 +176,55 @@ class ExitAlerts(unittest.TestCase):
         sw.state.confirm_peak['000668'] = (11., 10.2)
         r = scheduler.run_sell_alert('confirm')
         self.assertEqual([x['strategy'] for x in r['signals']], ['高位缩量上涨'])
-        self.assertEqual(self.mail.call_count, self.cfg.sell.notify_times)
-        self.assertTrue(all('要跑' in c.args[1] for c in self.mail.call_args_list))
+        self.assertEqual(r['signals'][0]['level'], '观察')
+        self.assertFalse(r['signals'][0].get('exit_alert'))
+        self.assertEqual(self.mail.call_count, 1)
+        self.assertNotIn('卖出', r['title'])
+        self.assertNotIn('要跑', self.mail.call_args.args[2])
+        self.assertFalse(scheduler.signalstore._recordable(self.mail.call_args.args[3][0]))
+        scheduler.run_sell_alert('intraday')
+        self.mail.assert_called_once()
         self.assertIn('0.75', self.notice.call_args_list[0].args[1])
         ds.find_function.assert_not_called()
 
-    def test_both_can_fire_without_suppressing_each_other(self):
+    def test_independent_exit_takes_priority_over_observation(self):
         self.q['volume_ratio'] = .8
-        self.assertEqual({x['strategy'] for x in sw.scan('confirm')['signals']}, {'高位缩量上涨', '尾盘拉涨停'})
+        self.assertEqual({x['strategy'] for x in sw.scan('confirm')['signals']}, {'尾盘拉涨停'})
         self.assertFalse(sw.state.confirm_peak)
 
+    def test_mixed_alert_keeps_observation_out_of_repeated_confirmations(self):
+        self.cfg.sell.notify_times = 2
+        self.cfg.holdings.append('600171')
+        ds.spot_quote_map.return_value['600171'] = {**self.q, 'price': 10.4, 'high': 10.5, 'volume_ratio': .83}
+        scheduler.run_sell_alert('confirm')
+        self.assertEqual(self.mail.call_count, 3)
+        for call in self.mail.call_args_list[:2]:
+            self.assertIn('卖出', call.args[1])
+            self.assertNotIn('600171', str(call.args[2:]))
+        self.assertIn('持仓观察', self.mail.call_args.args[1])
+        self.assertNotIn('000668', str(self.mail.call_args.args[2:]))
+        self.assertNotIn('600171', str(scheduler.signalstore.record_batch.call_args))
+
+    def test_follow_two_sessions_even_when_volume_recovers(self):
+        self.hist.loc[60] = dict(date='2026-12-11', close=10., high=10., low=9.8, volume=100., pct_change=0.)
+        self.hist.loc[:60, 'date'] = pd.bdate_range(end='2026-12-11', periods=61).strftime('%Y-%m-%d')
+        self.hist.loc[60, ['close', 'volume']] = [10.5, 80.]
+        self.q.update(pre_close=10.5, price=10.9, high=10.95, low=10.5, volume_ratio=1.6)
+        result = scheduler.run_sell_alert('intraday')
+        self.assertEqual(result['signals'][0]['level'], '观察')
+        self.assertIn('2026-12-11', result['signals'][0]['reasons'][0])
+        self.assertFalse(sw.scan('confirm')['signals'])
+        self.hist.loc[61] = dict(date='2026-12-14', close=10.9, high=11., low=10.5, volume=150., pct_change=3.81)
+        self.clock.now.return_value = datetime(2026, 12, 15, 10, 0, 3)
+        self.q.update(quote_time='20261215100000', pre_close=10.9, price=11.2, high=11.2)
+        self.assertEqual(sw.scan()['signals'][0]['level'], '观察')
+        self.hist.loc[62] = dict(date='2026-12-15', close=11.2, high=11.2, low=11., volume=150., pct_change=2.75)
+        self.clock.now.return_value = datetime(2026, 12, 16, 10, 0, 3)
+        self.q.update(quote_time='20261216100000', pre_close=11.2, price=11.3, high=11.3)
+        self.assertFalse(sw.scan()['signals'])
+
     def test_no_false_shrink_or_low_rank(self):
+        self.q['high'] = 10.1  # 隔离冲高回落，单测缩量和价格分位
         for vr in [None, 0, 1, 1.5, float('nan')]:
             self.q.update(price=10.1, volume_ratio=vr, volume=1.)
             self.assertFalse(sw.scan()['signals'])

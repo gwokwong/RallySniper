@@ -216,7 +216,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type TagProps } from 'element-plus'
 import { Refresh, Search, Aim, TrendCharts, View, Warning } from '@element-plus/icons-vue'
 import { monitorApi } from '@/api/monitor'
 import type { SentimentPanel } from '@/api/monitor'
@@ -283,7 +283,7 @@ const statCards = computed(() => [
 ])
 
 const marketTagType = computed(() => {
-  const map: Record<string, string> = {
+  const map: Record<string, TagProps['type']> = {
     trading: 'success', lunch: 'warning', pre_open: 'info',
     after_hours: 'info', closed: 'info'
   }
@@ -329,7 +329,7 @@ async function handleScan() {
 
 const sentiment = ref<SentimentPanel | null>(null)
 const sentimentTag = (st: string) =>
-  ({ 高潮期: 'danger', 发酵期: 'danger', 启动期: 'warning', 中性: 'info', 分歧期: 'warning', 退潮期: 'info', 冰点期: 'info' })[st] || 'info'
+  ({ 高潮期: 'danger', 发酵期: 'danger', 启动期: 'warning', 中性: 'info', 分歧期: 'warning', 退潮期: 'info', 冰点期: 'info' } as const)[st] || 'info'
 const loadSentiment = async () => {
   try {
     sentiment.value = await monitorApi.sentimentPanel()

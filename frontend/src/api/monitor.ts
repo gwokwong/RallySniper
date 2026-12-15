@@ -109,14 +109,15 @@ export interface YesterdayRow {
 /** 持仓卖出信号 */
 export interface SellSignal {
   exit_alert?: boolean
+  price_stage?: 1 | 2 | 3
   quote_time?: string
   code: string
   name: string
   strategy: string
-  level: '预警' | '确认'
+  level: '观察' | '预警' | '确认'
   price: number
   change_pct: number
-  volume_ratio: number
+  volume_ratio: number | null
   reasons: string[]
   date: string
   time: string
