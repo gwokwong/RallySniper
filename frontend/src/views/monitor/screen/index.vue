@@ -37,6 +37,7 @@
     type SellStatus,
     type TdxSnapshot
   } from '@/api/screen'
+  import { fetchAppVersion } from '@/api/app'
   import type {
     IntradayWzqStatus,
     MarketSignal,
@@ -128,6 +129,7 @@
   const chartLoading = ref(false)
   const chartError = ref(false)
   const eventLog = ref<{ id: number; time: string; message: string; tone: string }[]>([])
+  const versionLabel = ref('—')
   let timer: ReturnType<typeof setInterval> | undefined
   let disposed = false
   let chartRequest = 0
@@ -673,6 +675,13 @@
   }
   onMounted(() => {
     load()
+    fetchAppVersion()
+      .then(data => {
+        if (data?.label) versionLabel.value = data.label
+      })
+      .catch(() => {
+        /* 接口不可用时保持占位 */
+      })
     document.addEventListener('fullscreenchange', updateFullscreen)
     document.addEventListener('visibilitychange', resumeScreen)
     timer = setInterval(() => {
@@ -1433,7 +1442,7 @@
         >{{
           demo ? 'DEMO · 全部数据为示例' : `最近同步 ${lastSync ? dateTime.format(lastSync) : '—'}`
         }}<em>信号仅供盯盘参考 · 不自动下单</em></span
-      ></footer
+      ><span class="screen-version">{{ versionLabel }}</span></footer
     >
   </div>
 </template>

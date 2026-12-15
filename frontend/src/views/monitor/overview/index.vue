@@ -211,6 +211,7 @@
         <p class="mt-1">基于 AKShare 公开日 K 数据计算，收盘后最准确，盘中为近似值；仅供参考，不构成投资建议。</p>
       </div>
     </ElCard>
+    <footer class="page-version">当前版本 {{ versionLabel }}</footer>
   </div>
 </template>
 
@@ -219,6 +220,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, type TagProps } from 'element-plus'
 import { Refresh, Search, Aim, TrendCharts, View, Warning } from '@element-plus/icons-vue'
 import { monitorApi } from '@/api/monitor'
+import { fetchAppVersion } from '@/api/app'
 import type { SentimentPanel } from '@/api/monitor'
 
 const loading = ref(false)
@@ -228,6 +230,16 @@ const monitor = ref<any>({})
 const signals = ref<any[]>([])
 const watchlistSize = ref(0)
 const friendlyFilter = ref<'all' | 'trigger' | 'watch'>('all')
+const versionLabel = ref('—')
+
+const loadVersion = async () => {
+  try {
+    const data = await fetchAppVersion()
+    if (data?.label) versionLabel.value = data.label
+  } catch {
+    /* 接口不可用时保持占位，不打扰主流程 */
+  }
+}
 
 const groupByCode = (list: any[]) => {
   const map = new Map<string, any>()
@@ -337,7 +349,11 @@ const loadSentiment = async () => {
     sentiment.value = null
   }
 }
-onMounted(() => { loadData(); loadSentiment() })
+onMounted(() => {
+  loadData()
+  loadSentiment()
+  loadVersion()
+})
 </script>
 
 <style scoped>
@@ -369,5 +385,13 @@ onMounted(() => { loadData(); loadSentiment() })
 }
 .reason-name.down {
   color: #2e7d32;
+}
+.page-version {
+  padding: 10px 4px 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #9e9e9e;
+  text-align: center;
+  user-select: none;
 }
 </style>

@@ -1600,6 +1600,10 @@
   align-items: center;
   gap: 8px;
 }
+.screen-footer .screen-version {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
 .screen-footer b {
   font:
     9px 'PingFang SC',
