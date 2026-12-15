@@ -10,6 +10,7 @@ import {
   quoteTime,
   refreshDelay,
   scanItems,
+  observationItems,
   riskItems,
   chartAtScan,
   riskScanComplete
@@ -255,4 +256,29 @@ test('live entry levels exclude stale, sealed and unconfirmed signals', () => {
   }
   assert.deepEqual(liveEntries([item], { ...market, status: 'lunch' }, 0), [])
   assert.deepEqual(liveEntries([item], market, 71000), [])
+})
+
+test('same-day picks stay observation-only, skip mismatched quotes and duplicates', () => {
+  const stock = {
+    code: '600001',
+    name: '样本',
+    price: 11,
+    pct: 3,
+    vr: 1,
+    turnover: 5,
+    quote_time: '20261211103610',
+    signal: '技术补位'
+  }
+  const picks = {
+    date: market.date,
+    label: '明日候选',
+    stocks: [stock, stock, { ...stock, code: '600002', quote_time: '20261210143500' }]
+  }
+  const rows = observationItems(picks, market.date)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].stage, 'watch')
+  assert.equal(rows[0].stage_label, '仅观察')
+  assert.equal(rows[0].change_pct, 3)
+  assert.deepEqual(observationItems(picks, '20261214'), [])
+  assert.deepEqual(observationItems(null, market.date), [])
 })

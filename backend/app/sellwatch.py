@@ -122,8 +122,8 @@ def _holding_structure(code: str, hist: pd.DataFrame, q: dict, rules: StrategyRu
     seals = _recent_seals(code, hist)
     if seals:
         i = seals[-1]
-        support = float(hist["high"].iloc[i])
-        if (hist["low"].iloc[i + 1:] < support).any():
+        support = ds.limit_midpoint(hist.iloc[i])
+        if (hist["low"].iloc[i + 1:].astype(float).round(3) < support).any():
             action = "此前已跌破"
         elif low < support:
             action = "跌破后收回" if price >= support else "跌破未收回"
@@ -131,29 +131,34 @@ def _holding_structure(code: str, hist: pd.DataFrame, q: dict, rules: StrategyRu
             action = "回踩未破"
         else:
             action = "未回踩"
-        notes.append(f"{str(hist['date'].iloc[i])[:10]} 涨停日最高价 {support:.2f} {action}")
+        notes.append(f"{str(hist['date'].iloc[i])[:10]} 涨停日高低价中点 {support:.8g} {action}")
     phase = "收盘" if closed else "盘中"
     return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[8:10]}:{stamp[10:12]} {phase} {price:.2f}｜" + "｜".join(notes)
 
 
 def _limit_close_break(code: str, name: str, q: dict, hist: pd.DataFrame, mode: str) -> dict | None:
-    """昨收守住确认价，盘中先预警，14:45 按最新有效报价复核。"""
+    """昨收守住涨停日中点，盘中先预警，14:45 按最新有效报价复核。"""
     price, pre = q["price"], q["pre_close"]
-    if price >= pre or round(float(hist["close"].iloc[-1]), 2) != pre:
+    if round(float(hist["close"].iloc[-1]), 2) != pre:
         return None
     seals = _recent_seals(code, hist)
     if not seals:
         return None
     bar = hist.iloc[seals[-1]]
-    line = round(float(bar["close"]), 2)
-    if not price < line <= pre:
+    line = ds.limit_midpoint(bar)
+    low = _f(q.get("low"))
+    check_price = min(price, low) if mode == "intraday" and low and low > 0 else price
+    if not check_price < line <= pre:
         return None
     stamp = q["quote_time"]
     vr = _f(q.get("volume_ratio"))
-    reason = f"跌破 {str(bar['date'])[:10]} 涨停确认价 {line:.2f}"
+    reason = f"跌破 {str(bar['date'])[:10]} 涨停日高低价中点 {line:.8g}"
     if mode == "limit":
         level = "确认"
         reasons = [f"14:45 复核，现价 {price:.2f} {reason}，触发持仓纪律卡的减仓/离场条件"]
+    elif price >= line:
+        level = "预警"
+        reasons = [f"盘中最低 {check_price:.2f} {reason}，跌破后收回，现价 {price:.2f}，待14:45复核"]
     else:
         ma10 = (hist["close"].tail(9).astype(float).sum(skipna=False) + price) / 10
         watch = vr is not None and 0 < vr < 1 and price >= ma10
@@ -164,7 +169,7 @@ def _limit_close_break(code: str, name: str, q: dict, hist: pd.DataFrame, mode: 
     return {"code": code, "name": name, "price": price, "change_pct": q["change_pct"],
             "volume_ratio": vr, "quote_time": stamp, "date": f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}",
             "time": f"{stamp[8:10]}:{stamp[10:12]}", "level": level,
-            "strategy": "涨停确认价跌破", "reasons": reasons}
+            "strategy": "涨停日中点跌破", "reasons": reasons}
 
 
 def _evaluate(code: str, name: str, quote: dict[str, Any],
@@ -549,7 +554,7 @@ def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float 
 
 
 def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = False) -> dict[str, Any]:
-    """intraday 盘中预警，confirm 尾盘确认，limit 复核涨停确认价，close 仅刷新收盘形态。"""
+    """intraday 盘中预警，confirm 尾盘确认，limit 复核涨停日中点，close 仅刷新收盘形态。"""
     cfg = effective_config()
     rules = cfg.sell.model_dump()
     holdings = [_normalize(c) for c in cfg.holdings]
@@ -715,9 +720,8 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
     """持仓操作纪律卡：关键价位 + 四条纪律（按数据自动计算，任意持仓通用）。
 
     价位体系：
-    - 生命线 = 近8日洗盘日最低（有洗盘日时）；否则 20日最低
-    - 软止损 = 最近涨停/反包确认价收盘（近20日内最近一次封板）
-    - 硬止损 = 生命线与确认日最低的较低者
+    - 有封板时以最近涨停日高低价中点作为生命线及止损价
+    - 无封板时以近8日洗盘日最低或20日最低为生命线和硬止损，MA10为软止损
     - 第一压力 = 20日最高
     验证期：最近涨停在5个交易日内时，给出验证期到期日（5日窗口纪律）。
     """
@@ -744,10 +748,9 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
             break
     # 最近涨停日（20日内）
     lu = seals[-1] if seals else None
-    life_line = round(float(l.iloc[wash]), 2) if wash is not None else low20
+    midpoint = ds.limit_midpoint(hist.iloc[lu]) if lu is not None else None
+    life_line = midpoint if midpoint is not None else round(float(l.iloc[wash]), 2) if wash is not None else low20
     confirm_close = round(float(c.iloc[lu]), 2) if lu is not None else None
-    confirm_low = round(float(l.iloc[lu]), 2) if lu is not None else None
-    hard_stop = min(x for x in (life_line, confirm_low) if x is not None) if confirm_low else life_line
     days_since_lu = (last - lu) if lu is not None else None
     if lu is not None and last - lu <= 4:
         expiry = dt[lu + 5] if lu + 5 <= n - 1 else "未来5个交易日"
@@ -755,12 +758,12 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
         expiry = None
     recent_lu = [dt[j][5:] for j in seals]
     pnl_pct = round((float(c.iloc[last]) / cost - 1) * 100, 2) if cost else None
-    soft_stop = confirm_close or ma10
+    soft_stop = midpoint if midpoint is not None else ma10
     # 成本未登记时不得除零（线上 2026-12-01 实测 ZeroDivisionError 挂整页）
     soft_pct = f"（约 {(soft_stop / cost - 1) * 100:+.1f}%）" if cost else "（未登记成本，盈亏比例未知）"
     rules = [
-        (f"14:45 复核跌破 {soft_stop}（最近涨停确认价）→ 减仓/离场提醒{soft_pct}"
-         if confirm_close else f"收盘跌破 {soft_stop}（MA10）→ 当日减仓/离场{soft_pct}"),
+        (f"14:45 复核跌破 {soft_stop}（最近涨停日高低价中点）→ 减仓/离场提醒{soft_pct}"
+         if midpoint is not None else f"收盘跌破 {soft_stop}（MA10）→ 当日减仓/离场{soft_pct}"),
         "盘中急跌≥8% 或 尾盘破MA10跌5% → 卖出通道自动预警，按纪律执行",
         (f"5个交易日验证期（至 {expiry}）：未突破 {high20}（20日高）→ 兑现/离场"
          if expiry else "5个交易日验证期内未突破 20日高 → 兑现/离场"),
@@ -770,8 +773,8 @@ def position_plan(code: str, cost: float) -> dict[str, Any]:
             "last_close": round(float(c.iloc[last]), 2), "pnl_pct": pnl_pct,
             "last_date": dt[last],
             "levels": {"life_line": life_line, "soft_stop": soft_stop,
-                        "hard_stop": hard_stop, "ma10": ma10, "ma20": ma20,
-                        "resist": high20, "support": low20,
+                        "hard_stop": life_line, "ma10": ma10, "ma20": ma20,
+                        "resist": high20, "support": midpoint if midpoint is not None else low20,
                         "confirm_close": confirm_close,
                         "days_since_lu": days_since_lu,
                         "recent_lu_20d": recent_lu},

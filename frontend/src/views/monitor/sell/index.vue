@@ -188,7 +188,7 @@ onUnmounted(() => {
           <li v-for="(rl, i) in p.rules" :key="i">{{ rl }}</li>
         </ul>
       </div>
-      <p class="text-xs text-gray-400 m-0">价位由数据自动计算（生命线=近8日洗盘日最低；软止损=最近涨停确认价；硬止损=两者较低者；压力=20日高）。</p>
+      <p class="text-xs text-gray-400 m-0">近20日有封板时，生命线和止损价取最近涨停日高低价中点。无封板时，软止损取MA10，硬止损取生命线。第一压力为20日高点。</p>
     </ElCard>
 
     <ElCard shadow="never" class="mb-4">
@@ -203,7 +203,7 @@ onUnmounted(() => {
             每 {{ status.rules?.intraday_interval_minutes || 5 }} 分钟检查量价和均线，
             {{ status.rules?.confirm_time || '14:50' }} 尾盘确认。
             <template v-if="status.times?.[2]">
-              {{ status.times[2] }} 按实时价复核，昨收守住而现价跌破涨停确认价时连续提醒 {{ status.rules.notify_times }} 次。
+              {{ status.times[2] }} 按实时价复核，昨收守住而现价跌破涨停日高低价中点时连续提醒 {{ status.rules.notify_times }} 次。
             </template>
           </p>
           <p v-if="syncFailed" class="text-sm text-red-600">提醒同步失败，当前显示上次结果</p>

@@ -231,7 +231,7 @@ def refresh(end_date: str | None = None) -> dict[str, Any]:
 
 def _cfg_fingerprint(cfg) -> str:
     raw = json.dumps({
-        "v": 6,  # v6: 广度闸门独立判定 + 换手率上限
+        "v": 7,  # 涨停后回调按涨停日高低价中点判断
         "strategies": cfg.strategies.model_dump(),
         "rules": cfg.strategy_rules.model_dump(),
         "sell": cfg.sell.model_dump(),

@@ -1151,6 +1151,12 @@
 .candidate-table tbody tr:hover {
   background: #47e5db09;
 }
+.candidate-table .candidate-group td {
+  height: 26px;
+  background: #142132;
+  color: #a6bdd8;
+  cursor: default;
+}
 .candidate-table tbody tr.selected {
   background: linear-gradient(90deg, #47e5db11, #47e5db03);
 }

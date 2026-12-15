@@ -585,7 +585,7 @@ def _war_map_job() -> None:
         else:
             lines.append("昨日分歧可控：若盘中点火确认，按纪律执行（信号以推送为准）。")
         lines.append(f"\n【反包候选 {r['n_candidates']} 只·展示前{len(r['candidates'])}只】"
-                     f"（生命线=洗盘日收盘，跌破即形态失败）")
+                     f"（有前板取涨停日高低价中点，无前板取洗盘日收盘）")
         for c in r.get("candidates", []):
             lines.append(f"- {c['name']}({c['code']}) {c['industry']}｜昨收{c['prev_close']}"
                          f"｜生命线{c['life_line']}（洗盘日{c['wash_date'][5:]}）")
@@ -983,7 +983,7 @@ def run_market_push(push_time: str | None = None, source: str = "系统定时") 
                 if len(picks) >= 3:
                     break
             if picks:
-                content += "\n【主推精选·结构化分散参考】（高置信优先+盈利+行业分散；非买入承诺，生命线=涨停日最低价）"
+                content += "\n【主推精选·结构化分散参考】（高置信优先+盈利+行业分散；非买入承诺，防守位以信号详情为准）"
                 for s in picks:
                     ry = s.get("rev_yoy")
                     fund = f"营收{'--' if ry is None else format(ry, '+.0f') + '%'}"
@@ -1109,7 +1109,7 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
     pushed = 0
     titles: list[str] = []
     for i in range(times if signals else 0):
-        label = {"intraday": "盘中预警", "confirm": "尾盘确认", "limit": "14:45 涨停确认价复核"}[mode]
+        label = {"intraday": "盘中预警", "confirm": "尾盘确认", "limit": "14:45 涨停日中点复核"}[mode]
         if i:
             label += f"·第{i + 1}次提醒"
         urgent = "要跑 · " if any(s.get("exit_alert") for s in signals) else ""
@@ -1282,12 +1282,13 @@ def _tdx_latest_job() -> None:
 def _warm_caches(delay: int = 20) -> None:
     """启动后后台预热标的池日K，避免第一次打开总览页等按码拉取。
 
-    只预热 watchlist（实测 6 只 3.7 秒）；全市场 K 线由 15:14 的 tdx_latest 任务预热，
-    这里不重复。延迟 20 秒执行，避开启动时的其它初始化；失败静默，不影响任何功能。
+    盘后或盘前重启可能中断全市场日线更新，先补查缺失的收盘日线。
     """
     def run() -> None:
         time.sleep(delay)
         try:
+            if ds.market_status()["status"] in ("after_hours", "pre_open"):
+                _repair_kline_job()
             cfg = load_config()
             ok_n = 0
             for code in list(cfg.watchlist):

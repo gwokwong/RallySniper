@@ -111,6 +111,7 @@ export interface YesterdayRow {
 
 /** 持仓卖出信号 */
 export interface SellSignal {
+  history_label?: string
   exit_alert?: boolean
   price_stage?: 1 | 2 | 3
   quote_time?: string

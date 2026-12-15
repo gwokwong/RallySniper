@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from . import datasource as ds, notifications, notifier, replay
+from . import datasource as ds, mainwave, notifications, notifier, replay
 from .config import load_config
 
 
@@ -27,8 +27,9 @@ class PatternState:
         self.date: str | None = None
         self.prepared: bool = False            # 当日候选/基准是否已就绪
         self.rev_candidates: set[str] = set()  # 反包候选（昨日收盘判定）
+        self.rev_support: dict[str, float] = {}
         self.high_base: dict[str, float] = {}  # 突破基准：代码→前N日最高
-        self.wzt_base: dict[str, dict] = {}    # 涨停缩量突破：代码→{low, ph, ldate}
+        self.wzt_base: dict[str, dict] = {}    # 涨停缩量突破：代码→{support, ph, ldate}
         self.names: dict[str, str] = {}        # 代码→名称
         self.industry_map: dict[str, str] = {}  # 代码→行业
         self.board_alerted: set[str] = set()   # 已提醒的板块异动（ind:方向）
@@ -42,6 +43,7 @@ class PatternState:
         self.date = date
         self.prepared = False
         self.rev_candidates = set()
+        self.rev_support = {}
         self.high_base = {}
         self.wzt_base = {}
         self.names = {}
@@ -77,6 +79,7 @@ def _prepare_day(prev_day: str, names: dict[str, str] | None = None,
     drop = float(rules.wash_drop_pct)
     bars = replay._load_bars()
     rev: set[str] = set()
+    rev_support = {}
     high_base: dict[str, float] = {}
     wzt_base: dict[str, dict] = {}
     mfilter = cfg.market_filter
@@ -98,12 +101,17 @@ def _prepare_day(prev_day: str, names: dict[str, str] | None = None,
             th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
             if not (float(df["pct_change"].iloc[k]) >= th - 0.4
                     and float(df["close"].iloc[k]) >= float(df["high"].iloc[k]) * 0.995):
-                rev.add(code)
+                support = mainwave.wash_support(df.iloc[:k + 1], df.index.get_loc(pc.idxmin()),
+                                                rules.limitup_lookback, th)
+                if support != 0:
+                    rev.add(code)
+                    if support is not None:
+                        rev_support[code] = support
         # 突破基准：前 N 日最高（不含当日）
         lo = max(0, k - int(cfg.scan.pattern_break_high_days) + 1)
         high_base[code] = float(df["high"].iloc[lo:k + 1].max())
         # 涨停缩量突破基准（用户战法）：近10个交易日内最近一次收盘封板 L，
-        # 涨停后从次日起连续≥3日量能逐日递减（持续缩量），回调段收盘均不破 L 最低价
+        # 涨停后从次日起连续≥3日量能逐日递减（持续缩量），回调段最低价均守住涨停日高低价中点
         th = 19.5 if code.startswith(("688", "689", "300", "301")) else 9.8
         L = None
         for j in range(k, max(0, k - 9) - 1, -1):          # 近10个交易日（含昨日）找最近封板日
@@ -115,14 +123,15 @@ def _prepare_day(prev_day: str, names: dict[str, str] | None = None,
             if pull >= 3:
                 vols = df["volume"].iloc[L:k + 1].astype(float).tolist()
                 shrink3 = vols[1] > vols[2] > vols[3]       # 涨停次日起连续3日缩量
-                low_l = float(df["low"].iloc[L])
-                holds = bool((df["close"].iloc[L + 1: k + 1] >= low_l).all())
+                support = ds.limit_midpoint(df.iloc[L])
+                holds = support > 0 and (df["low"].iloc[L + 1:k + 1].astype(float).round(3) >= support).all()
                 if shrink3 and holds:
                     ph = float(df["high"].iloc[L:k + 1].max())   # 区间最高（涨停日至今）
-                    wzt_base[code] = {"low": low_l, "ph": round(ph, 3),
+                    wzt_base[code] = {"support": support, "ph": round(ph, 3),
                                       "ldate": str(df["date"].iloc[L])[:10]}
     with state._lock:
         state.rev_candidates = rev
+        state.rev_support = rev_support
         state.high_base = high_base
         state.wzt_base = wzt_base
         state.names = dict(names or {})
@@ -279,6 +288,9 @@ def poll_fast() -> dict[str, Any]:
             if not seg.empty:
                 wash_idx = seg["pct_change"].idxmin()
                 wash_close = float(df["close"].iloc[wash_idx])
+        support = state.rev_support.get(code)
+        if support is not None and not (q.get("low") or 0) >= support:
+            continue
         if wash_close is None or price < wash_close:
             continue
         alerted.add(f"{code}:rev")
@@ -288,7 +300,7 @@ def poll_fast() -> dict[str, Any]:
                     "pct": round(pct, 2),
                     "vr": round(float(q["volume_ratio"]), 2) if q.get("volume_ratio") else None,
                     "detail": (f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"
-                               f"（生命线={wash_close:.2f}，跌破即形态失败）")})
+                               f"（生命线={support or wash_close:.8g}，跌破即形态失败）")})
     if new:
         title = f"【盘中快车道】{now_hm} {len(new)} 只异动（反包/接力/连板）"
         body = ("触发时间：" + now_hm + "\n" +
@@ -357,7 +369,7 @@ def war_map(top_n: int = 15, session_date: str | None = None) -> dict[str, Any]:
         rows.append({"code": code, "name": nm or code,
                      "industry": (imap.get(code) or "--"),
                      "prev_close": prev_close, "change_pct": round(float(df["pct_change"].iloc[k]), 2),
-                     "life_line": wash_close,
+                     "life_line": state.rev_support.get(code, wash_close),
                      "wash_date": str(df["date"].iloc[wash_idx])[:10]})
     # 排序：洗盘越近越活跃优先
     rows.sort(key=lambda r: r["wash_date"], reverse=True)
@@ -550,7 +562,9 @@ def poll() -> dict[str, Any]:
                     if not seg.empty:
                         wash_idx = seg["pct_change"].idxmin()
                         wash_close = float(df["close"].iloc[wash_idx])
-                if wash_close is not None and price >= wash_close:
+                support = state.rev_support.get(code)
+                if (wash_close is not None and price >= wash_close
+                        and (support is None or (q.get("low") or 0) >= support)):
                     alerted.add(f"{code}:rev")
                     day_alerts += 1
                     new.append({"code": code, "name": nm, "pattern": "洗盘反包·进行中",
@@ -570,19 +584,19 @@ def poll() -> dict[str, Any]:
                             "detail": (f"突破前{cfg.scan.pattern_break_high_days}日最高{base:.2f}，量比{vr:.1f}"
                                        "（⚠️ 该形态回测期望为负，勿作买点）")})
 
-        # 形态3：涨停缩量突破（用户战法：近10日有涨停→缩量≥3日不破涨停日最低→放量突破区间最高）
+        # 形态3：涨停缩量突破（近10日有涨停→缩量≥3日守住涨停日高低价中点→放量突破区间最高）
         if day_alerts < cap and f"{code}:wzt" not in alerted:
             wb = state.wzt_base.get(code)
             if wb and price > wb["ph"] and vr is not None and vr >= vr_min:
                 low_today = q.get("low")
-                if low_today is None or low_today >= wb["low"] * 0.995:   # 当日也未破涨停日最低
+                if low_today is not None and low_today >= wb["support"]:   # 当日也未破涨停日中点
                     alerted.add(f"{code}:wzt")
                     day_alerts += 1
                     new.append({"code": code, "name": nm, "pattern": "涨停缩量突破·仅供观察",
                                 "price": round(price, 2), "pct": round(pct, 2),
                                 "vr": round(vr, 2),
                                 "detail": (f"突破{wb['ldate'][5:]}涨停以来区间最高{wb['ph']:.2f}"
-                                           f"（缩量≥3日不破{wb['low']:.2f}），量比{vr:.1f}"
+                                           f"（缩量≥3日守住中点{wb['support']:.8g}），量比{vr:.1f}"
                                            "（⚠️ 该形态回测期望为负，勿作买点）")})
 
     # 个股形态才发汇总提醒；板块异动已发专属提醒，不重复占用邮件额度

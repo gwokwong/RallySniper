@@ -803,7 +803,7 @@ def market_signals(screen: bool = False) -> dict[str, Any]:
     """仅展示当前有效交易日的结果。空命中也是一次有效扫描。"""
     eff = ds.effective_trading_date()
     cfg = market_scan.effective_config()
-    snap, signals = market_scan.current_scan(eff["date"], cfg, screen=screen and eff["market_status"] == "trading")
+    snap, signals = market_scan.current_scan(eff["date"], cfg, screen=screen and eff["market_status"] in ("trading", "lunch"))
     if not snap["scan_date"]:
         snap.update(scan_date=eff["date"], scan_date_label=eff["label"])
     if snap["running"]:
@@ -864,8 +864,31 @@ def sell_status() -> dict[str, Any]:
 
 
 @app.get("/api/sell/signals")
-def sell_signals() -> dict[str, Any]:
-    return ok({"signals": sellwatch.latest()})
+def sell_signals(screen: bool = False) -> dict[str, Any]:
+    rows = sellwatch.latest()
+    if not screen:
+        return ok({"signals": rows})
+    # 重启后从已发送的通知补齐大屏记录，不回写风控状态、扫描覆盖或推送去重键。
+    eff = ds.effective_trading_date()
+    day = eff["date"]
+    held = {sellwatch._normalize(c) for c in load_config().holdings}
+    rows = [r for r in rows if r["code"] in held and r["date"].replace("-", "") == day]
+    seen = {(r["code"], r["strategy"], r["level"]) for r in rows}
+    for notice in notifications.list_all(200):  # 新到旧，同策略同级别只取最近一条
+        if notice.get("kind") not in ("sell", "watch") or notice["time"][:10].replace("-", "") != day:
+            continue
+        for row in notice.get("signals", []):
+            if row.get("code") not in held or (row.get("date") or "").replace("-", "") != day:
+                continue
+            label = row.get("stage_label", "").split("·")[0]
+            level = "预警" if label == "风险升级" else label
+            if level not in ("观察", "预警", "确认"):
+                continue
+            key = row["code"], row["strategy"], level
+            if key not in seen:
+                rows.append({**row, "level": level, "history_label": label, "time": notice["time"][11:19]})
+                seen.add(key)
+    return ok({"signals": rows})
 
 
 @app.post("/api/sell/scan")

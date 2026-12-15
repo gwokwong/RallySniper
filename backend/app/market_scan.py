@@ -515,7 +515,8 @@ def _scan_one(code: str, name: str, rules: dict[str, Any],
         stage_label = {"trigger": "放量启动", "watch": "观察中"}.get(stage, "")
         rk = _rank_profile(d, sname, rank_lo, rank_hi) if rank_on else {}
         out.append({
-            **({"defense": res.get("defense"), "sealed": bool(cur["limit_up"]),
+            "defense": res.get("defense"),
+            **({"sealed": bool(cur["limit_up"]),
                 "limit_price": ds.limit_price(code, quote["pre_close"])} if rules.get("screen_preview") else {}),
             "code": code,
             "name": metrics["name"] or display_name,

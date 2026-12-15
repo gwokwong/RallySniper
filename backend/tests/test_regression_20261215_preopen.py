@@ -49,6 +49,17 @@ class Preopen(unittest.TestCase):
         eff['market_status'] = 'after_hours'
         self.assertEqual(replay.completed_date(), '20261215')
 
+    def test_restart_repairs_missed_close_without_refreshing_during_trading(self):
+        self.mock(scheduler.threading, 'Thread', side_effect=lambda target, **kw: type('Inline', (), {'start': staticmethod(target)}))
+        self.mock(ds, 'stock_history')
+        refresh = self.mock(replay, 'refresh')
+        ds.market_status.return_value['status'] = 'trading'
+        scheduler._warm_caches(delay=0)
+        refresh.assert_not_called()
+        ds.market_status.return_value['status'] = 'after_hours'
+        scheduler._warm_caches(delay=0)
+        refresh.assert_called_once_with(end_date='20261214')
+
     def test_repair_and_last_attempt_schedules_survive_config_refresh(self):
         self.mock(scheduler, '_scheduler', None)
         self.mock(scheduler, '_warm_caches')

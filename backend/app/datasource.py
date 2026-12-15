@@ -433,6 +433,11 @@ def spot_quote_map(codes: list[str] | set[str] | None = None,
     return out
 
 
+def limit_midpoint(bar: pd.Series) -> float:
+    """日线缓存为 float32，先还原分价，再保留半分中点。"""
+    return round((round(float(bar["high"]), 2) + round(float(bar["low"]), 2)) / 2, 3)
+
+
 def limit_price(code: str, pre_close: float, *, down: bool = False) -> float:
     """常规限价交易日的参考价，策略识别用的近似涨幅阈值不能当作价格。"""
     rate = 30 if code.startswith(("4", "8", "92")) else 20 if code.startswith(("30", "68")) else 10

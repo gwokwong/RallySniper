@@ -38,7 +38,7 @@ _rebuild_lock = threading.Lock()
 def _today_factors(today: str) -> dict[str, Any]:
     """当日情绪因子（全部收盘口径，来自K线缓存，零盘中依赖）。"""
     bars = replay._load_bars()
-    ld = nzt = first = prom = adv = dec = 0
+    ld = nzt = first = prom = adv = dec = covered = 0
     nzt_prev = 0
     premiums = []
     vol_today = vol_prev = 0.0
@@ -60,6 +60,7 @@ def _today_factors(today: str) -> dict[str, Any]:
         i_today = next((k for k in range(len(dtl) - 1, -1, -1) if dtl[k] == today), None)
         if i_today is None or i_today < 1:
             continue
+        covered += 1
         i_prev = i_today - 1
         v_today, v_yest = float(v[i_today]), float(v[i_prev])
         if v_today == v_today:
@@ -82,7 +83,7 @@ def _today_factors(today: str) -> dict[str, Any]:
             adv += 1
         elif p[i_today] < 0:
             dec += 1
-    return {"ld": ld, "nzt": nzt, "nzt_prev": nzt_prev, "first": first, "prom": prom,
+    return {"covered": covered, "total": len(bars), "ld": ld, "nzt": nzt, "nzt_prev": nzt_prev, "first": first, "prom": prom,
             "adv": adv, "dec": dec, "vol_today": vol_today, "vol_prev": vol_prev,
             "premium": float(np.median(premiums)) if premiums else None}
 
@@ -97,6 +98,9 @@ def build_panel(today: str | None = None) -> dict[str, Any]:
     f = _today_factors(today)
     if not f["vol_today"]:
         return {"success": False, "date": today, "error": "当日收盘日线未就绪"}
+    # 允许停牌等少量缺口，刷新中断时不能把少数日线当成全市场。
+    if f["covered"] < f["total"] * 0.9:
+        return {"success": False, "date": today, "error": f"收盘日线覆盖不足（{f['covered']}只），等待补齐"}
     mom5 = replay.market_momentum(5).get(today)
     sent = replay.market_sentiment().get(today) or {}
     max_streak = int(sent.get("max_streak") or 0)
@@ -151,7 +155,7 @@ def build_panel(today: str | None = None) -> dict[str, Any]:
     else:
         state, coef = "中性", 1.0
         reasons.append("各因子处于中间态，沿用现有档位")
-    panel = {"date": today, "state": state, "coef": coef, "reasons": reasons,
+    panel = {"date": today, "covered": f["covered"], "state": state, "coef": coef, "reasons": reasons,
              "factors": factors, "time": datetime.now().isoformat(timespec="seconds")}
     global _last
     _last = panel
@@ -188,11 +192,12 @@ def latest() -> dict[str, Any]:
     with _rebuild_lock:
         saved = scanstore.load("sentiment") or {}
         panel = max((_last or {}, saved), key=lambda p: p.get("date", ""))
-        if panel.get("date") == target:
+        if panel.get("date") == target and panel.get("covered"):
             return panel
         end = replay.cache_status()["end_date"]
         if not end or end < target or replay._refreshing:
-            return {**panel, "error": f"日线截至 {end or '暂无'}，等待 {target} 收盘数据"}
+            return {**(panel if panel.get("date") != target else {}),
+                    "error": f"日线截至 {end or '暂无'}，等待 {target} 收盘数据"}
         result = build_panel(target)
         if result.get("factors"):
             scanstore.save("sentiment", result)

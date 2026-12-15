@@ -32,6 +32,7 @@
     type IgnitionStatus,
     type ScanSnapshot,
     type ScreenFilter,
+    type ScreenPicks,
     type ScreenKline,
     type SellStatus,
     type TdxSnapshot
@@ -56,6 +57,8 @@
   } from './demo'
   import {
     activeBuyItems,
+    type Candidate,
+    observationItems,
     liveEntries,
     scanDue,
     breadthLabel,
@@ -106,6 +109,7 @@
   const market = ref<MarketStatus | null>(null)
   const snapshot = ref<ScanSnapshot | null>(null)
   const signals = ref<MarketSignal[]>([])
+  const picks = ref<ScreenPicks | null>(null)
   const monitor = ref<MonitorStatus | null>(null)
   const sellStatus = ref<SellStatus | null>(null)
   const sellSignals = ref<SellSignal[]>([])
@@ -176,6 +180,8 @@
     if (scanRunning.value) return '正在扫描候选标的'
     if (modeChanged.value) return '运行模式已变更，请重新扫描'
     if (!scanData.value) return '等待有效扫描数据'
+    if (complete.value && !signals.value.length)
+      return ['主策略零命中', scanData.value.note].filter(Boolean).join(' · ')
     if (scanData.value.note) return scanData.value.note.replace('立即扫描', '启动全市场扫描')
     if (!complete.value) return '该交易日尚未扫描'
     if (signals.value.length !== marketSignals.value.length)
@@ -205,6 +211,13 @@
   const sellData = computed(() =>
     demo.value ? demoSell : riskItems(sellSignals.value, sellStatus.value, market.value?.date || '')
   )
+  const historical = computed(
+    () => !demo.value && !!scanDate.value && scanDate.value !== market.value?.date &&
+      (market.value?.status === 'pre_open' || market.value?.status === 'closed')
+  )
+  const displaySellData = computed(() =>
+    historical.value ? riskItems(sellSignals.value, sellStatus.value, scanDate.value) : sellData.value
+  )
   const exitCodes = computed(
     () => new Set(sellData.value.filter((s) => s.exit_alert).map((s) => s.code))
   )
@@ -221,6 +234,7 @@
     if (!status.enabled) return '未启用'
     if (!status.holdings.length) return '暂无持仓'
     if (riskReady.value) return '观察 / 预警 / 确认'
+    if (sellData.value.length && !status.scan_date) return '当日记录 · 扫描覆盖未知'
     return normalizeDate(status.scan_date) === market.value?.date
       ? `数据不全 ${status.checked_count ?? 0}/${status.holdings.length}`
       : '等待当日扫描'
@@ -283,14 +297,26 @@
             ? '数据通道已连接'
             : '等待数据连接'
   )
-  const filteredSignals = computed(() =>
-    marketSignals.value.filter(
-      (s) =>
-        (selectedFilter.value === 'all' || s.stage === selectedFilter.value) &&
-        (!search.value || `${s.name}${s.code}${s.strategy}`.includes(search.value.trim()))
-    )
-  )
-  const signalKey = (s: MarketSignal) => `${s.code}-${s.strategy}`
+  // 优选只供观察，主策略计数、雷达和实时买点只读取 marketSignals。
+  const observations = computed(() => {
+    if (demo.value) return []
+    const blocked = new Set([...holdingData.value, ...sellData.value].map((s) => s.code))
+    return observationItems(picks.value, scanDate.value).filter((s) => !blocked.has(s.code))
+  })
+  const candidateGroups = computed(() => {
+    const match = (s: Candidate) =>
+      (selectedFilter.value === 'all' || s.stage === selectedFilter.value) &&
+      (s.name + s.code + s.strategy).includes(search.value.trim())
+    return [
+      { label: '主策略', rows: marketSignals.value.filter(match) },
+      {
+        label: (picks.value?.label || '同日优选') + ' · 仅观察',
+        rows: observations.value.filter(match)
+      }
+    ].filter((group) => group.rows.length)
+  })
+  const filteredSignals = computed(() => candidateGroups.value.flatMap((group) => group.rows))
+  const signalKey = (s: Candidate) => `${s.code}-${s.strategy}`
   const selected = computed(
     () =>
       filteredSignals.value.find((s) => signalKey(s) === selectedKey.value) ||
@@ -374,7 +400,7 @@
             : tdxReady.value
               ? `截至 ${closeDate.value}`
               : tdx.value?.date
-                ? '快照过期'
+                ? '日线截至 ' + normalizeDate(tdx.value.date)
                 : '等待数据',
         path: 'strategies'
       },
@@ -403,7 +429,7 @@
         unit: '当日提醒',
         icon: CircleCheck,
         tone: 'green',
-        count: riskReady.value ? sellData.value.length : null,
+        count: riskReady.value || sellData.value.length ? sellData.value.length : null,
         state: riskLabel.value,
         path: 'sell'
       }
@@ -420,6 +446,8 @@
   )
   const fmt = (value?: number | null, digits = 2) =>
     value == null || !Number.isFinite(value) ? '—' : value.toFixed(digits)
+  const fmtDefense = (value?: number | null) =>
+    fmt(value, value != null && value !== Number(value.toFixed(2)) ? 3 : 2)
   const pct = (value?: number | null) =>
     value == null ? '—' : `${value > 0 ? '+' : ''}${fmt(value)}%`
   const timeOnly = (value?: string | null) =>
@@ -453,6 +481,7 @@
           signals.value = []
           strategies.value = []
         }
+        if (name === '同日优选') picks.value = null
         if (name === '持仓风控') sellStatus.value = null
         if (name === '持仓行情') holdings.value = []
         if (name === '点火确认') ignition.value = null
@@ -477,6 +506,9 @@
         strategies.value = d.strategies || []
         mode.value = d.run_mode
         signals.value = d.signals || []
+      }),
+      source('同日优选', screenApi.picks, (d) => {
+        picks.value = d
       }),
       source('自动盯盘', screenApi.monitor, (d) => {
         monitor.value = d
@@ -517,9 +549,8 @@
       )
     loading.value = false
     const finished = Date.now()
-    nextRefresh =
-      finished +
-      (market.value ? refreshDelay(market.value, finished - marketSyncedAt.value) : 30000)
+    const delay = market.value ? refreshDelay(market.value, finished - marketSyncedAt.value) : 30000
+    nextRefresh = finished + (tdx.value?.computing ? Math.min(delay, 30000) : delay)
     if (refreshAfterScan) {
       refreshAfterScan = false
       load()
@@ -799,8 +830,8 @@
                 ? '等待当日数据'
                 : !intraData.enabled
                   ? '未开启'
-                  : intraData.gate || intraData.error
-                    ? '暂停确认'
+                  : intraData.error || intraData.gate
+                    ? intraData.error || intraData.gate
                     : trading
                       ? '仅显示当日新鲜确认'
                       : '非交易时段 · 不显示可执行买点'
@@ -811,7 +842,7 @@
       <article class="metric-card green"
         ><div class="metric-label"><Umbrella />持仓提醒<span>RISK GUARD</span></div
         ><div class="metric-value"
-          >{{ riskReady ? sellData.length.toString().padStart(2, '0') : '—'
+          >{{ riskReady || sellData.length ? sellData.length.toString().padStart(2, '0') : '—'
           }}<small>条当日提醒</small><CircleCheck class="metric-watermark" /></div
         ><div class="metric-foot"
           ><span
@@ -1022,13 +1053,17 @@
         <section class="terminal-panel candidates-panel">
           <div class="panel-heading"
             ><h2
-              ><i></i>策略候选池 <em>{{ complete ? filteredSignals.length : '—' }}</em></h2
+              ><i></i>策略候选池
+              <em
+                >主策略 {{ complete ? marketSignals.length : '—' }} · 优选
+                {{ failures.includes('同日优选') && !demo ? '—' : observations.length }}</em
+              ></h2
             ><span v-if="!demo && scanInterval">{{
               autoRefresh ? '盘中每 ' + intervalLabel + ' 扫描' : '自动扫描暂停'
             }}</span>
             <button class="panel-link" @click="go('opportunity')">查看全部 <TopRight /></button
           ></div>
-          <div v-if="!demo && filterLabel" class="panel-note">{{ filterLabel }}</div>
+          <div v-if="!demo && filterLabel" class="panel-note">主策略 · {{ filterLabel }}</div>
           <div class="candidate-toolbar"
             ><div class="filter-tabs"
               ><button :class="{ active: selectedFilter === 'all' }" @click="selectedFilter = 'all'"
@@ -1052,12 +1087,15 @@
             ><table class="candidate-table"
               ><thead
                 ><tr
-                  ><th>标的 / 代码</th><th>命中策略</th><th>扫描价</th><th>扫描涨跌幅</th
+                  ><th>标的 / 代码</th><th>策略 / 来源</th><th>扫描价</th><th>扫描涨跌幅</th
                   ><th>量比 / 换手</th><th>状态</th></tr
                 ></thead
-              ><tbody
-                ><tr
-                  v-for="signal in filteredSignals"
+              ><tbody v-for="group in candidateGroups" :key="group.label">
+                <tr v-if="observations.length" class="candidate-group"
+                  ><td colspan="6">{{ group.label }} · {{ group.rows.length }} 条</td></tr
+                >
+                <tr
+                  v-for="signal in group.rows"
                   :key="signalKey(signal)"
                   :class="{ selected: selected === signal }"
                   tabindex="0"
@@ -1073,7 +1111,7 @@
                     ><span class="strategy-tag">{{ signal.strategy }}</span></td
                   ><td class="numeric"
                     >{{ fmt(signal.price) }}
-                    <small v-if="signal.defense">防守 {{ fmt(signal.defense) }}</small>
+                    <small v-if="signal.defense">防守 {{ fmtDefense(signal.defense) }}</small>
                     <small v-if="signal.strategy === '洗盘反包' && signal.limit_price"
                       >封板 {{ fmt(signal.limit_price) }}</small
                     ></td
@@ -1112,7 +1150,7 @@
                     : scanNote
               }}</p
               ><span>{{
-                warnings ? `缺少${warnings}数据` : '可启动扫描，或切换演示预览完整大屏'
+                warnings ? `缺少${warnings}数据` : '优选仅展示信号数据日的观察记录'
               }}</span></div
             ></div
           >
@@ -1122,7 +1160,9 @@
               >{{
                 warnings
                   ? `缺少${warnings}数据 · 仅供观察`
-                  : (marketSignals.length && scanData?.note) || '按扫描顺序展示 · 点击查看走势'
+                  : marketSignals.length
+                    ? scanData?.note || '点击标的查看走势'
+                    : scanNote
               }}</span
             ><span>观察信号不等于买点</span></div
           >
@@ -1136,6 +1176,9 @@
             ><span class="live-label"><i></i>{{ demo ? 'DEMO' : 'ALERT CENTER' }}</span></div
           >
           <div class="alerts-scroll" aria-live="polite">
+            <p v-if="!demo && (intraData?.error || intraData?.gate)" class="panel-note">
+              弱转强 · {{ intraData.error || intraData.gate }}
+            </p>
             <article v-for="item in entries" :key="signalKey(item)" class="trade-alert buy-alert">
               <div class="alert-top"
                 ><span><TopRight />买入候选 · {{ item.strategy }}</span>
@@ -1153,7 +1196,7 @@
                   >触发价<b>{{ fmt(item.price) }}</b></span
                 >
                 <span
-                  >防守位<b>{{ fmt(item.defense) }}</b></span
+                  >防守位<b>{{ fmtDefense(item.defense) }}</b></span
                 ></div
               >
               <div class="alert-date">扫描时点参考 · 报价超过 90 秒自动撤下</div>
@@ -1176,7 +1219,7 @@
                 ><span
                   >最高接受<b>{{ fmt(item.max_buy) }}</b></span
                 ><span
-                  >防守价<b>{{ fmt(item.defense) }}</b></span
+                  >防守价<b>{{ fmtDefense(item.defense) }}</b></span
                 ></div
               ><div class="alert-date"
                 >{{ normalizeDate(intraData?.date) }} ·
@@ -1184,17 +1227,21 @@
               ></article
             >
             <article
-              v-for="item in sellData"
+              v-for="item in displaySellData"
               :key="`${item.code}-${item.strategy}-${item.level}-${item.time}`"
               class="trade-alert sell-alert"
               ><div class="alert-top"
                 ><span
                   ><BottomRight v-if="item.level !== '观察'" />{{
-                    (item.price_stage ?? 0) >= 2
-                      ? '风险升级'
-                      : item.level === '观察'
-                        ? '持仓观察'
-                        : `${item.exit_alert ? '要跑 · ' : '卖出'}${item.level}`
+                    historical
+                      ? '上个交易日记录 · ' + (item.history_label || item.level)
+                      : item.history_label
+                      ? '当日记录 · ' + item.history_label
+                      : (item.price_stage ?? 0) >= 2
+                        ? '风险升级'
+                        : item.level === '观察'
+                          ? '持仓观察'
+                          : `${item.exit_alert ? '要跑 · ' : '卖出'}${item.level}`
                   }}</span
                 ><time>{{ quoteTime(item.quote_time) || timeOnly(item.time) }}</time></div
               ><div class="alert-stock"
@@ -1210,7 +1257,7 @@
               ></article
             >
             <div
-              v-if="!entries.length && !buyItems.length && !sellData.length"
+              v-if="!entries.length && !buyItems.length && !displaySellData.length"
               class="screen-empty alert-empty"
               ><CircleCheck /><p>{{
                 !riskReady
@@ -1220,7 +1267,7 @@
                     : '今日暂无有效买卖提示'
               }}</p
               ><span>{{
-                intraData?.gate || intraData?.error || '弱转强仅看有效确认，持仓展示当日提醒记录'
+                trading ? scanNote : '非交易时段不显示实时买点，持仓展示当日提醒记录'
               }}</span></div
             >
           </div>

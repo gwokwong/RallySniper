@@ -79,12 +79,15 @@ class IntradayAlerts(unittest.TestCase):
 
     def test_limit_break_at_1445_only_and_sends_once_per_batch(self):
         self.setup_hayao()
+        self.hist.return_value.loc[28, 'low'] = 4.96
         self.assertIn('14:45', sw.status()['times'])
-        self.assertEqual(sw.position_plan('600664', 5.2)['levels']['confirm_close'], 5.14)
+        levels = sw.position_plan('600664', 5.2)['levels']
+        self.assertEqual(levels['confirm_close'], 5.14)
+        self.assertEqual([levels[k] for k in ('support', 'life_line', 'soft_stop', 'hard_stop')], [5.05] * 4)
         self.clock.now.return_value = datetime(2026, 12, 15, 14, 45)
         self.q.update(quote_time='20261215144300')
         scheduler._sell_job('limit')  # 过期行情
-        self.q.update(quote_time='20261215144459', price=5.14)
+        self.q.update(quote_time='20261215144459', price=5.05)
         scheduler._sell_job('limit')
         self.mail.assert_not_called()
         self.q.update(price=5.04)
@@ -94,15 +97,26 @@ class IntradayAlerts(unittest.TestCase):
         title, body, rows = self.mail.call_args_list[0].args[1:]
         self.assertIn('14:45', title)
         self.assertNotIn('收盘价', body)
-        self.assertIn('5.14', body)
+        self.assertIn('5.05', body)
         self.assertIn('5.04', body)
-        self.assertEqual([r['stage_label'] for r in rows], ['确认·涨停确认价跌破'])
+        self.assertEqual([r['stage_label'] for r in rows], ['确认·涨停日中点跌破'])
         self.assertFalse(sw.scan('confirm')['signals'])
-        self.assertNotIn('涨停确认价跌破', [r['strategy'] for r in sw.scan()['signals']])
+        self.assertNotIn('涨停日中点跌破', [r['strategy'] for r in sw.scan()['signals']])
         self.clock.now.return_value = datetime(2026, 12, 15, 15, 5)
         self.q.update(quote_time='20261215150000')
         scheduler._sell_job('close')
         self.assertEqual(self.mail.call_count, self.cfg.sell.notify_times)
+
+    def test_intraday_break_recovered_before_review(self):
+        self.setup_hayao()
+        self.hist.return_value.loc[28, 'low'] = 4.96
+        self.q.update(price=5.22, low=5.05, high=5.22, volume_ratio=1.2)
+        self.assertFalse(sw.scan()['signals'])
+        self.q['low'] = 5.04
+        signal, = sw.scan()['signals']
+        self.assertIn('跌破后收回', signal['reasons'][0])
+        self.assertIn('5.05', signal['reasons'][0])
+        self.assertIsNone(sw._limit_close_break('600664', '哈药股份', self.q, self.hist.return_value, 'limit'))
 
     def test_limit_close_shrink_watch_then_warning(self):
         self.setup_hayao()
@@ -163,39 +177,56 @@ class IntradayAlerts(unittest.TestCase):
     def test_structure_support_recovery_and_configured_box(self):
         self.setup_hayao()
         self.cfg.strategy_rules.box_days = 20
-        self.hist.return_value.loc[28, 'high'] = 5.16
+        self.hist.return_value.loc[28, ['high', 'low']] = [5.16, 4.84]
         self.hist.return_value.loc[29:32, ['low', 'close', 'high']] = 5.21
         self.q.update(open=5.20, high=5.30, price=5.26, low=5.16, quote_time='20261215150000')
         self.clock.now.return_value = datetime(2026, 12, 15, 15, 5)
-        for low, label in [(5.16, '回踩未破'), (5.15, '跌破后收回')]:
+        for low, label in [(5.00, '回踩未破'), (4.99, '跌破后收回')]:
             self.q['low'] = low
             self.assertFalse(sw.scan('close')['signals'])
             note = sw.status()['structures']['600664']
             self.assertIn('高承接', note)
             self.assertIn('收盘突破', note)
             self.assertIn(label, note)
-            self.assertIn('涨停日最高价 5.16', note)
+            self.assertIn('涨停日高低价中点 5 ', note)
         self.cfg.strategy_rules.box_max_range = .05
         sw.scan('close')
         self.assertNotIn('箱顶', sw.status()['structures']['600664'])
 
-    def test_pullback_uses_latest_sealed_high_and_checks_all_lows(self):
+    def test_pullback_uses_latest_sealed_midpoint_and_checks_all_lows(self):
         d = pd.DataFrame(dict(close=[10.] * 45, high=10., low=9.9, volume=100.,
                               ma5=10., ma10=10., pct_change=0., limit_up=False))
         d.loc[40, 'limit_up'] = True
-        d.loc[41, ['close', 'high', 'volume', 'pct_change', 'limit_up']] = [11., 11.04, 500., 10., True]
-        d.loc[42:44, ['close', 'high', 'low']] = [[11.4,11.5,11.1], [11.2,11.4,11.04], [11.3,11.4,11.2]]
+        d.loc[41, ['close', 'high', 'low', 'volume', 'pct_change', 'limit_up']] = [11., 11.04, 10.80, 500., 10., True]
+        d.loc[42:44, ['close', 'high', 'low']] = [[11.4,11.5,10.95], [11.2,11.4,10.93], [11.3,11.4,10.92]]
         def scan():
             return mainwave._strategy_limitup_pullback(d, {})
         self.assertEqual(scan()['stage'], 'watch')
         d.loc[44, 'volume'] = 300.
         self.assertEqual(scan()['stage'], 'trigger')
-        self.assertEqual(scan()['defense'], 11.04)
-        d.loc[43, 'low'] = 11.03
-        self.assertFalse(scan()['hit'])  # 盘中破高点后收回也不算
+        self.assertEqual(scan()['defense'], 10.92)
+        d.loc[41, 'low'] = 10.81
+        self.assertFalse(scan()['hit'])  # 中点 10.925，10.92 已跌破
+        d.loc[44, 'low'] = 10.93
+        self.assertEqual(scan()['defense'], 10.925)
+        d.loc[41, 'low'] = 10.80
+        d.loc[43, 'low'] = 10.91
+        self.assertFalse(scan()['hit'])  # 盘中破中点后收回也不算
         d.loc[42:44, 'low'] = [11.3, 11.28, 11.27]
         d.loc[43, 'close'] = 11.3
         self.assertFalse(scan()['hit'])  # 一直远离支撑
+
+    def test_strong_continue_rejects_intraday_break_of_limit_day_midpoint(self):
+        d = pd.DataFrame(dict(close=[10.] * 50, high=10., low=10., volume=100.,
+                              ma10=10., pct_change=0., limit_up=False))
+        d.loc[46, ['close', 'high', 'low', 'volume', 'pct_change', 'limit_up']] = [11., 11., 9., 500., 10., True]
+        d.loc[47:49, ['close', 'high', 'low']] = [[10.4, 10.5, 10.2], [10.4, 10.5, 10.1], [10.5, 10.6, 10.05]]
+        self.patch(mainwave, '_volume_ratio_at', side_effect=[2., .5, 2., .5])
+        result = mainwave._strategy_strong_continue(d, {})
+        self.assertTrue(result['hit'])
+        self.assertEqual(result['defense'], 10.)
+        d.loc[48, 'low'] = 9.99
+        self.assertFalse(mainwave._strategy_strong_continue(d, {})['hit'])
 
     def test_mixed_notification_marks_only_upgraded_rows(self):
         self.cfg.holdings.append('600002')

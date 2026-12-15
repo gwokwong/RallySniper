@@ -84,6 +84,21 @@ export interface ScreenKline {
   ma20: number | null
 }
 
+export interface ScreenPicks {
+  date: string | null
+  label?: string
+  stocks: {
+    code: string
+    name: string
+    signal: string
+    price: number
+    pct: number
+    vr: number | null
+    turnover: number | null
+    quote_time?: string
+  }[]
+}
+
 export interface HoldingQuote {
   code: string
   name: string
@@ -116,10 +131,13 @@ export const screenApi = {
       url: '/api/market/scan-status?screen=' + screen
     }),
   monitor: () => request.get<MonitorStatus>({ ...quiet, url: '/api/monitor/status' }),
-  sell: () => request.get<{ signals: SellSignal[] }>({ ...quiet, url: '/api/sell/signals' }),
+  picks: () => request.get<ScreenPicks>({ ...quiet, url: '/api/tailpick' }),
+  sell: () =>
+    request.get<{ signals: SellSignal[] }>({ ...quiet, url: '/api/sell/signals?screen=true' }),
   sellStatus: () => request.get<SellStatus>({ ...quiet, url: '/api/sell/status' }),
   holdings: () => request.get<{ rows: HoldingQuote[] }>({ ...quiet, url: '/api/holdings' }),
-  intraday: () => request.get<IntradayWzqStatus>({ ...quiet, url: '/api/wzq/intraday?screen=true' }),
+  intraday: () =>
+    request.get<IntradayWzqStatus>({ ...quiet, url: '/api/wzq/intraday?screen=true' }),
   sentiment: () => request.get<SentimentPanel>({ ...quiet, url: '/api/sentiment/panel' }),
   tdx: () => request.get<TdxSnapshot>({ ...quiet, url: '/api/tdx/latest' }),
   notices: () =>

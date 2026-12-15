@@ -3,6 +3,7 @@ import type {
   HoldingQuote,
   IgnitionStatus,
   ScanSnapshot,
+  ScreenPicks,
   ScreenKline,
   SellStatus
 } from '@/api/screen'
@@ -86,6 +87,51 @@ export function scanItems(
   return rows.filter((row) => normalizeDate(row.date) === target && enabled.includes(row.strategy))
 }
 
+export type Candidate = Pick<
+  MarketSignal,
+  | 'code'
+  | 'name'
+  | 'date'
+  | 'quote_time'
+  | 'strategy'
+  | 'price'
+  | 'change_pct'
+  | 'volume_ratio'
+  | 'turnover'
+  | 'stage'
+  | 'stage_label'
+  | 'reasons'
+  | 'defense'
+  | 'sealed'
+  | 'limit_price'
+>
+
+export function observationItems(picks: ScreenPicks | null, date: string): Candidate[] {
+  const day = normalizeDate(date)
+  if (!day || !picks || normalizeDate(picks.date) !== day) return []
+  const seen = new Set<string>()
+  const rows: Candidate[] = []
+  for (const s of picks.stocks) {
+    if (seen.has(s.code) || normalizeDate(s.quote_time?.slice(0, 8)) !== day) continue
+    seen.add(s.code)
+    rows.push({
+      code: s.code,
+      name: s.name,
+      date: day,
+      quote_time: s.quote_time,
+      strategy: s.signal,
+      price: s.price,
+      change_pct: s.pct,
+      volume_ratio: s.vr,
+      turnover: s.turnover,
+      stage: 'watch',
+      stage_label: '仅观察',
+      reasons: [(picks.label || '同日优选') + ' · ' + s.signal + ' · 仅观察']
+    })
+  }
+  return rows
+}
+
 function heldCodes(status: SellStatus) {
   return new Set(status.holdings.map((code) => code.replace(/\D/g, '').slice(-6).padStart(6, '0')))
 }
@@ -107,7 +153,7 @@ export function riskScanComplete(status: SellStatus | null, date: string) {
   return heldCodes(status).size === status.checked_count
 }
 
-export function chartAtScan(bars: ScreenKline[], selected: MarketSignal, previousDate?: string) {
+export function chartAtScan(bars: ScreenKline[], selected: Candidate, previousDate?: string) {
   const day = normalizeDate(selected.date)
   const rows = bars.filter((row) => normalizeDate(row.date) <= day)
   const last = normalizeDate(rows.at(-1)?.date)

@@ -119,7 +119,7 @@ def scan_once(cfg: AppConfig | None = None, push: bool = True) -> dict[str, Any]
             f"扫描时间：{started.strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"标的池：{len(cfg.watchlist)} 只\n"
             f"放量启动 {trigger_n} 条：回调后重新放量且未破位，重点关注\n"
-            f"观察中 {watch_n} 条：缩量到位、守住涨停日最低价，等待放量确认\n"
+            f"观察中 {watch_n} 条：缩量到位、守住对应防守位，等待放量确认\n"
             f"危险信号 {down_n} 条：趋势走坏，注意离场"
         )
         results = broadcast(cfg.notification, title, content, fresh)

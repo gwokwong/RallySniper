@@ -170,10 +170,32 @@ class WatchChains(unittest.TestCase):
         self.site.side_effect = None
         self.assertTrue(pw.poll()["new"])
 
+    def test_midpoint_filters_history_and_live_low_for_pattern_watch(self):
+        self.pattern()
+        df = self.frame.assign(high=11., low=10., volume=[100, 100, 400, 300, 200, 100],
+                               pct_change=[0., 0., 10., -8., 0., 0.])
+        df.loc[2, ['close', 'low']] = [11., 9.]
+        with patch.object(replay, '_load_bars', return_value={'600001': df}), \
+             patch.object(replay, '_dlists', {'600001': list(df.date)}), \
+             patch.object(replay, '_bars', {'600001': df}):
+            df.loc[3, 'low'] = 9.99
+            pw._prepare_day('2026-12-11')
+            self.assertFalse(pw.state.wzt_base)
+            self.assertFalse(pw.state.rev_candidates)
+            df.loc[3, 'low'] = 10.
+            pw._prepare_day('2026-12-11')
+            self.assertEqual(pw.state.wzt_base['600001']['support'], 10.)
+            self.quote['low'] = 9.99
+            pw.poll()
+            self.assertFalse({'600001:rev', '600001:wzt'} & pw.state.alerted)
+            self.quote['low'] = 10.
+            pw.poll()
+            self.assertTrue({'600001:rev', '600001:wzt'} <= pw.state.alerted)
+
     def test_pattern_daily_cap_applies_to_multiple_hits_on_same_stock(self):
         self.pattern()
         self.cfg.scan.pattern_max_alerts = 1
-        pw.state.wzt_base = {"600001": {"ph": 10., "low": 9., "ldate": "2026-12-11"}}
+        pw.state.wzt_base = {"600001": {"ph": 10., "support": 9., "ldate": "2026-12-11"}}
         result = pw.poll()
         self.assertEqual(len(result["new"]), 1)
         self.assertEqual(pw.state.day_alerts, 1)

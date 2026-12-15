@@ -64,6 +64,42 @@ class ScreenLive(unittest.TestCase):
         self.assertIn('2026-12-14', panel['error'])
         build.assert_not_called()
 
+    def test_partial_panel_is_not_reused_when_cache_catches_up(self):
+        self.mock(mood.scanstore, 'load', return_value={'date': '2026-12-14', 'factors': {'n_zt': 0}})
+        self.mock(replay, '_load_bars', return_value={'600001': self.bars})
+        self.mock(replay, 'market_momentum', return_value={})
+        self.mock(replay, 'market_sentiment', return_value={})
+        replay._load_bars.return_value['600002'] = self.bars.iloc[:-1]
+        self.assertIn('覆盖不足', mood.latest()['error'])
+        mood.scanstore.save.assert_not_called()
+        del replay._load_bars.return_value['600002']
+        self.assertEqual(mood.latest()['covered'], 1)
+        mood.scanstore.save.assert_called_once()
+
+    def test_screen_recovers_current_holding_notices_once_without_replaying_alerts(self):
+        self.cfg.holdings = ['600001']
+        row = dict(code='600001', date='2026-12-15', strategy='冲高回落',
+                   stage_label='风险升级·冲高回落', quote_time='20261215143656', reasons=['回落'])
+        notice = dict(kind='sell', time='2026-12-15T14:37:00', signals=[row, dict(row, code='600003')])
+        self.mock(main.notifications, 'list_all', return_value=[
+            notice, dict(notice, time='2026-12-15T13:00:00', signals=[dict(row, quote_time='20261215125959')]),
+            dict(notice, kind='market', signals=[dict(row, strategy='忽略')]),
+            dict(notice, signals=[dict(row, strategy='昨日', date='2026-12-14')])])
+        live = self.mock(main.sellwatch, 'latest', return_value=[])
+        self.assertEqual(main.sell_signals()['data']['signals'], [])
+        recovered, = main.sell_signals(screen=True)['data']['signals']
+        self.assertEqual((recovered['history_label'], recovered['quote_time']), ('风险升级', '20261215143656'))
+        current = dict(row, level='预警', price_stage=3)
+        live.return_value = [current]
+        self.assertEqual(main.sell_signals(screen=True)['data']['signals'], [current])
+        self.eff.update(session_date='20261216', market_status='pre_open')
+        live.return_value = []
+        self.assertEqual(main.sell_signals(screen=True)['data']['signals'][0]['date'], '2026-12-15')
+        self.eff.update(date='20261216', market_status='trading')
+        live.return_value = []
+        self.assertFalse(main.sell_signals(screen=True)['data']['signals'])
+        mood.notifier.broadcast.assert_not_called()
+
     def test_recover_last_close_without_intraday_premium_or_mail(self):
         self.bars.loc[58, ['close', 'high', 'pct_change']] = [11., 11., 10.]
         self.bars.loc[59, 'pct_change'] = -2.
@@ -99,6 +135,22 @@ class ScreenLive(unittest.TestCase):
         item = ms.scan_market(screen=True)['signals'][0]
         self.assertEqual((item['stage'], item['sealed']), ('trigger', True))
         self.assertEqual(item['defense'], 9.)
+
+    def test_reversal_checks_support_before_wash_through_live_low(self):
+        self.bars.loc[54, ['high', 'close', 'low', 'pct_change']] = [9.5, 9.5, 8.5, 10.]
+        self.bars.loc[56, ['close', 'low', 'pct_change']] = [9.2, 9., -8.]
+        self.assertEqual(ms.scan_market(screen=True)['signals'][0]['defense'], 9.)
+        self.bars.loc[56, 'low'] = 8.99
+        self.assertFalse(ms.scan_market(screen=True)['signals'])
+        self.bars.loc[56, 'low'] = 9.
+        self.quotes['600001']['low'] = 8.99
+        self.assertFalse(ms.scan_market(screen=True)['signals'])
+
+    def test_lunch_keeps_current_screen_snapshot_separate_from_scheduled_results(self):
+        ms.scan_market(screen=True)
+        self.eff['market_status'] = 'lunch'
+        self.assertEqual(len(main.market_signals(screen=True)['data']['signals']), 1)
+        self.assertEqual(main.market_signals()['data']['signals'], [])
 
     def test_off_hours_or_running_do_not_start_work(self):
         self.eff['market_status'] = 'lunch'
