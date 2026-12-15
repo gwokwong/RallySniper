@@ -267,18 +267,24 @@ test('same-day picks stay observation-only, skip mismatched quotes and duplicate
     vr: 1,
     turnover: 5,
     quote_time: '20261211103610',
-    signal: '技术补位'
+    signal: '技术补位',
+    pool: 'technical',
+    band: '核心档'
   }
+  const strat = { ...stock, code: '600003', pool: 'strategy', signal: '买进A', quote_time: '20261211104000' }
   const picks = {
     date: market.date,
     label: '明日候选',
-    stocks: [stock, stock, { ...stock, code: '600002', quote_time: '20261210143500' }]
+    stocks: [stock, stock, { ...stock, code: '600002', quote_time: '20261210143500' }, strat]
   }
   const rows = observationItems(picks, market.date)
-  assert.equal(rows.length, 1)
+  assert.equal(rows.length, 2)
   assert.equal(rows[0].stage, 'watch')
-  assert.equal(rows[0].stage_label, '仅观察')
-  assert.equal(rows[0].change_pct, 3)
+  // 与尾盘邮件口径一致：技术补位单独标注（负期望仅观察），策略命中独立档
+  assert.equal(rows[0].stage_label, '技术补位·仅观察')
+  assert.ok(rows[0].reasons[0].includes('负期望'))
+  assert.equal(rows[1].stage_label, '策略命中')
+  assert.equal(rows[1].change_pct, 3)
   assert.deepEqual(observationItems(picks, '20261214'), [])
   assert.deepEqual(observationItems(null, market.date), [])
 })

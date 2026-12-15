@@ -898,16 +898,28 @@ def analyze_stock(code: str, strategy_rules: dict[str, Any],
                 out[-1]["reasons"] = list(out[-1]["reasons"]) + [
                     "启动前波动已收缩（" + "，".join(bits) + "）"]
         # 分歧强承接（洗盘反包专属）：盘中破开盘价后收回——回测 141 笔 75.9%/+5.48%
-        #（2026-12-16 用户定为核心买入标准：加权置顶 + 文案升级为核心买点）
+        #（2026-12-16 用户定为核心买入标准：按收盘脱离开盘价幅度分级加减权，
+        #  质量分档依据 bt_wzq_gate 回测——突破后收盘脱离≥3% 组 T+1 +5.02%/71.3%，
+        #  勉强收回(<1%) 组 T+1 -2.42%/T+5 -3.66%，为全场最差档）
         if stage == "trigger" and sname == "洗盘反包" and absorb_note_enabled:
             try:
-                lo, op_ = float(cur["low"]), float(cur["open"])
-                if lo < op_ <= float(cur["close"]):
+                lo, op_, cl = float(cur["low"]), float(cur["open"]), float(cur["close"])
+                if lo < op_ <= cl:
+                    gain = (cl / op_ - 1) * 100  # 收盘脱离开盘价幅度=承接质量
                     out[-1]["readings"]["absorb"] = True
-                    out[-1]["reasons"] = list(out[-1]["reasons"]) + [
-                        "⭐分歧强承接·核心买点（盘中破开盘后快速收回，回测141笔75.9%/+5.48%；"
-                        "收盘脱离开盘价≥3%为质量确认，跌破生命线即放弃）"]
-                    out[-1]["strength"] = round(float(out[-1].get("strength") or 0) + 30, 1)
+                    out[-1]["readings"]["absorb_gain"] = round(gain, 2)
+                    if gain >= 3.0:
+                        out[-1]["strength"] = round(float(out[-1].get("strength") or 0) + 45, 1)
+                        tag = ("⭐分歧强承接·质量确认（脱离开盘{:.1f}%≥3%，回测同档 "
+                               "T+1 +5.02%/胜率71.3%——核心买点，可按试错仓执行）").format(gain)
+                    elif gain >= 1.0:
+                        out[-1]["strength"] = round(float(out[-1].get("strength") or 0) + 30, 1)
+                        tag = ("⭐分歧强承接·核心买点（脱离开盘{:.1f}%，回测141笔75.9%/+5.48%；"
+                               "收回确认即可小仓介入，跌破生命线即放弃）").format(gain)
+                    else:
+                        tag = ("分歧强承接·勉强收回（脱离开盘{:.1f}%<1%——回测勉强站上档 "
+                               "T+5 -3.66% 为最差，不加分，仅观察待质量确认）").format(gain)
+                    out[-1]["reasons"] = list(out[-1]["reasons"]) + [tag]
             except (KeyError, TypeError, ValueError):
                 pass
     out.sort(key=lambda x: x["strength"], reverse=True)

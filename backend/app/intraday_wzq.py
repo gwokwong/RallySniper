@@ -249,9 +249,25 @@ def _notify(item, today, gate):
     stage = item["stage"]
     if stage == "confirmed" and gate:
         return
-    if stage not in ("reclaimed", "confirmed", "invalid", "chased"):
+    # 质量闸门（bt_wzq_gate 回测，2026-12-16 接入）：突破后价格勉强站上触发价(<1%)
+    # 是全场最差档（T+1 -2.42%/T+5 -3.66%），不发「买入候选」提醒、降级为观察通道；
+    # 脱离≥3% 为质量确认档（T+1 +5.02%/胜率71.3%）。质量回升后可再发正式提醒。
+    push_stage = stage
+    if stage == "confirmed":
+        try:
+            gain = (float(item["price"]) / float(item["trigger_price"]) - 1) * 100
+            if gain < 1.0:
+                item["note"] = (f"{item['note']}｜脱离触发价仅{gain:.1f}%<1%，"
+                                "回测该档 T+5 -3.66%（最差），质量闸门降级为观察")
+                push_stage = "reclaimed"
+            elif gain >= 3.0:
+                item["note"] = (f"{item['note']}｜脱离触发价{gain:.1f}%≥3%，"
+                                "质量确认档（回测 T+1 +5.02%/胜率71.3%）")
+        except (KeyError, TypeError, ZeroDivisionError, ValueError):
+            pass
+    if push_stage not in ("reclaimed", "confirmed", "invalid", "chased"):
         return
-    label = STAGES[stage]
+    label = STAGES[push_stage]
     body = (f"{item['name']}({item['code']})｜昨日{item['background']}｜{label}"
             f"\n行情 {item['quote_time']}，现价{item['price']}，分时均价{item['vwap']}"
             f"\n{item['note']}")
@@ -261,10 +277,12 @@ def _notify(item, today, gate):
     if gate:
         body += f"\n市场确认暂停：{gate}"
     body += "\n买入候选不等于成交；不自动下单。当天新买A股不能当日卖出。规则待前瞻验证。"
-    if stage not in item["notified"]:
+    # 去重键用推送档位：降级观察=confirmed_obs（质量回升后仍可再发 confirmed）
+    dedup = stage if push_stage == stage else f"{stage}_obs"
+    if dedup not in item["notified"]:
         notifications.add(f"【盘中弱转强·{label}】{item['name']}", body, [], kind="market")
-        item["notified"].append(stage)
-    sent = item.setdefault("mail_sent", {}).setdefault(stage, [])
+        item["notified"].append(dedup)
+    sent = item.setdefault("mail_sent", {}).setdefault(dedup, [])
     failures = []
     for channel in load_config().notification:
         if not channel.enabled or channel.id in sent:

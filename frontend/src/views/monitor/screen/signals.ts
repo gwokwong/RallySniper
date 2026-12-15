@@ -114,6 +114,7 @@ export function observationItems(picks: ScreenPicks | null, date: string): Candi
   for (const s of picks.stocks) {
     if (seen.has(s.code) || normalizeDate(s.quote_time?.slice(0, 8)) !== day) continue
     seen.add(s.code)
+    const tech = s.pool === 'technical'
     rows.push({
       code: s.code,
       name: s.name,
@@ -125,8 +126,13 @@ export function observationItems(picks: ScreenPicks | null, date: string): Candi
       volume_ratio: s.vr,
       turnover: s.turnover,
       stage: 'watch',
-      stage_label: '仅观察',
-      reasons: [(picks.label || '同日优选') + ' · ' + s.signal + ' · 仅观察']
+      // 与尾盘邮件口径一致：策略命中（可小仓试错）与技术补位（负期望仅观察）分档展示
+      stage_label: tech ? '技术补位·仅观察' : '策略命中',
+      reasons: [
+        (picks.label || '同日优选') + ' · ' + s.signal
+        + (tech ? ` · ${s.band || '核心'}档 · 裸档负期望，仅观察` : ' · 策略命中')
+        + (s.absorb ? ` · ⭐强承接${s.absorb}(脱离开盘${s.absorb_gain}%)` : '')
+      ]
     })
   }
   return rows

@@ -307,12 +307,12 @@
     const match = (s: Candidate) =>
       (selectedFilter.value === 'all' || s.stage === selectedFilter.value) &&
       (s.name + s.code + s.strategy).includes(search.value.trim())
+    const strat = observations.value.filter((s) => s.stage_label === '策略命中')
+    const tech = observations.value.filter((s) => s.stage_label !== '策略命中')
     return [
       { label: '主策略', rows: marketSignals.value.filter(match) },
-      {
-        label: (picks.value?.label || '同日优选') + ' · 仅观察',
-        rows: observations.value.filter(match)
-      }
+      { label: (picks.value?.label || '同日优选') + ' · 策略命中（可小仓试错）', rows: strat.filter(match) },
+      { label: (picks.value?.label || '同日优选') + ' · 技术补位（负期望·仅观察）', rows: tech.filter(match) }
     ].filter((group) => group.rows.length)
   })
   const filteredSignals = computed(() => candidateGroups.value.flatMap((group) => group.rows))
@@ -1056,7 +1056,9 @@
               ><i></i>策略候选池
               <em
                 >主策略 {{ complete ? marketSignals.length : '—' }} · 优选
-                {{ failures.includes('同日优选') && !demo ? '—' : observations.length }}</em
+                {{ failures.includes('同日优选') && !demo
+                  ? '—'
+                  : `策略${observations.filter((s) => s.stage_label === '策略命中').length}+补位${observations.filter((s) => s.stage_label !== '策略命中').length}` }}</em
               ></h2
             ><span v-if="!demo && scanInterval">{{
               autoRefresh ? '盘中每 ' + intervalLabel + ' 扫描' : '自动扫描暂停'

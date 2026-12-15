@@ -258,13 +258,24 @@ def strategy_candidates(hot: set[str] | None = None,
             "hot_board": bool(hot) and code in hot,
             "yzt_streak": (yzt or {}).get(code),
         })
+        # 分歧强承接实时检测（用户定为核心买入标准）：现价收复开盘且盘中破过开盘
+        # 质量分档沿用 bt_wzq_gate：脱离开盘≥3% 强加分，<1% 勉强收回不加分
+        lo, op_ = _f(q.get("low")), _f(q.get("open"))
+        if lo and op_ and lo < op_ <= price:
+            gain = (price / op_ - 1) * 100
+            if gain >= 3.0:
+                out[-1]["absorb"], out[-1]["absorb_gain"] = "质量确认", round(gain, 2)
+            elif gain >= 1.0:
+                out[-1]["absorb"], out[-1]["absorb_gain"] = "强承接", round(gain, 2)
     for x in out:
         x["leader"] = leader_bonus(x["code"], x["pct"], x["amount_yi"], hot, yzt)
-    # 信号分为主、龙头加分/量比/换手为辅、价格>50 降权
+    # 信号分为主、龙头加分/量比/换手为辅、价格>50 降权；强承接为核心买入标准置顶加权
     out.sort(key=lambda x: (x["sig_score"] + x["leader"]
                             + min(x["vr"] or 1.0, 3.0) * 4
                             + (x["turnover"] or 0) * 0.5
-                            - x["price_pen"] * 12),
+                            - x["price_pen"] * 12
+                            + (18 if x.get("absorb") == "质量确认" else
+                               10 if x.get("absorb") == "强承接" else 0)),
              reverse=True)
     return out
 
@@ -545,6 +556,8 @@ def compose(label: str) -> dict[str, Any] | None:
 def _stock_line(s: dict[str, Any]) -> str:
     """单只候选行（策略命中与技术补位共用）。"""
     lead = ""
+    if s.get("absorb"):
+        lead += f"·⭐强承接{s['absorb']}(脱离开盘{s['absorb_gain']}%)"
     if s.get("hot_board"):
         lead += "·热门题材"
     ys = s.get("yzt_streak")
