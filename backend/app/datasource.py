@@ -1074,6 +1074,7 @@ def limit_up_pool_detail(trade_date: str, ttl: int = 3600) -> list[dict[str, Any
                 "break_count": int(num("炸板次数")),
                 "first_seal": str(row.get("首次封板时间", "")).strip(),
                 "seal_fund": num("封板资金"),
+                "float_mv": num("流通市值"),
                 "limit_price": num("最新价"),
             })
         return out or None

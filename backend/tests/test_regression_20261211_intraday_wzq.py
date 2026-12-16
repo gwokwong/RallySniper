@@ -270,13 +270,17 @@ class TestIntradayWzq(unittest.TestCase):
         item = candidate()
         for sample in sequence():
             wz._advance(item, sample, "")
+        push = wz._build_push(item, "")
+        self.assertIsNotNone(push)
         with patch.object(notifications, "add", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                wz._notify(item, "2026-12-11", "")
+                wz.send_batch([push], "2026-12-11")
         self.assertNotIn("confirmed", item["notified"])
         with patch.object(notifications, "add") as add:
-            wz._notify(item, "2026-12-11", "")
-            wz._notify(item, "2026-12-11", "")
+            wz.send_batch([push], "2026-12-11")
+            again = wz._build_push(item, "")
+            self.assertIsNone(again)
+            wz.send_batch([again] if again else [], "2026-12-11")
             self.assertEqual(add.call_count, 1)
         self.cfg.scan.intraday_wzq_enabled = False
         with patch.object(ds, "spot_quote_map") as quotes:
@@ -290,17 +294,22 @@ class TestIntradayWzq(unittest.TestCase):
         self.cfg.notification = [conf.NotifierConfig(id="a", enabled=True), conf.NotifierConfig(id="b", enabled=True)]
         with patch.object(notifications, "add") as add, \
              patch.object(notifier, "broadcast", side_effect=[
-                 [{"success": True}], [{"success": False}], [{"success": True}]
+                 [{"channel_id": "a", "success": True}, {"channel_id": "b", "success": False}],
+                 [{"channel_id": "a", "success": True}, {"channel_id": "b", "success": True}]
              ]) as mail:
-            wz._notify(item, "2026-12-11", "")
+            push = wz._build_push(item, "")
+            wz.send_batch([push], "2026-12-11")
             self.assertIn("未送达", item["delivery_error"])
             restored = json.loads(json.dumps(item))
-            wz._notify(restored, "2026-12-11", "")
-            wz._notify(restored, "2026-12-11", "")
-            self.assertEqual(add.call_count, 1)
-            self.assertEqual(mail.call_count, 3)
-            self.assertEqual(mail.call_args_list[-1].args[0][0].id, "b")
-            self.assertNotIn("delivery_error", restored)
+            again = wz._build_push(restored, "")  # 有投递错误 → 允许重建以重试
+            self.assertIsNotNone(again)
+            self.assertTrue(again["repeat"])
+            wz.send_batch([again], "2026-12-11")
+            self.assertEqual(add.call_count, 1)  # repeat 不重复写站内
+            self.assertEqual(mail.call_count, 2)
+            self.assertEqual(mail.call_args_list[-1].args[0][0].id, "b")  # 只重试 b
+            settled = json.loads(json.dumps(restored))
+            self.assertIsNone(wz._build_push(settled, ""))  # 送达后不再推送
 
     def test_read_endpoint_never_scans_or_pushes(self):
         import httpx

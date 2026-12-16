@@ -547,6 +547,58 @@ def _exit_alerts(code: str, name: str, q: dict, hist: pd.DataFrame | None, mode:
     return alerts
 
 
+_SEAL_WEAK_ABS = 20_000_000   # 封单绝对值低于 2000 万 → 薄弱
+_SEAL_WEAK_RATIO = 0.5        # 封单/流通市值 低于 0.5% → 薄弱
+
+
+def _seal_weak_alert(code: str, name: str, q: dict, today: str) -> dict | None:
+    """持仓票涨停封住但封单薄弱 → 风险提示（用户诉求 2026-12-16）。
+
+    「封板资金不足→封不住」盘中口径无法用历史数据回测（涨停池是收盘快照，
+    存在幸存者偏差：封不住的票不在池里；bt_sealmoney 1359 事件显示收盘弱封单
+    组多为大盘股、次日并不差——市值效应主导）。本提醒因此定位为**盘中风险
+    提示工具**而非卖出信号：实时封单比 <0.5% 或封单 <2000 万时提示关注，
+    与涨停保护（封板日不执行离场纪律）互补。数据复用当日池缓存(ttl=180)。
+    """
+    pre, cur = _f(q.get("pre_close")), _f(q.get("price"))
+    if not pre or not cur:
+        return None
+    try:
+        lim = ds.limit_price(code, pre)
+    except Exception:  # noqa: BLE001
+        return None
+    if not lim or cur < lim * 0.999:
+        return None  # 未封住（炸开中）由下跌/破位通道处理
+    try:
+        pool = ds.limit_up_pool_detail(today.replace("-", ""), ttl=180) or []
+        row = next((r for r in pool if r.get("code") == code), None)
+    except Exception:  # noqa: BLE001
+        return None
+    if not row:
+        return None  # 实时池未收录（接口延迟/非涨停）不提醒
+    seal = float(row.get("seal_fund") or 0)
+    fmv = float(row.get("float_mv") or 0)
+    if seal <= 0:
+        return None
+    ratio = seal / fmv * 100 if fmv > 0 else None
+    weak_abs = seal < _SEAL_WEAK_ABS
+    weak_ratio = ratio is not None and ratio < _SEAL_WEAK_RATIO
+    if not (weak_abs or weak_ratio):
+        return None
+    ratio_s = f"{ratio:.2f}%" if ratio is not None else "--"
+    detail = f"封单{seal / 1e8:.2f}亿({ratio_s}流通市值)"
+    return {
+        "code": code, "name": name, "strategy": "封单薄弱",
+        "level": "预警",
+        "reasons": [f"涨停封住但{detail}",
+                    f"封单不足{'（<2000万）' if weak_abs else ''}"
+                    f"{'（<流通市值0.5%）' if weak_ratio else ''}，"
+                    "资金承接薄，炸板概率高",
+                    "盘中风险提示：关注封单变化与是否反复炸板；非卖出纪律，"
+                    "封板日离场仍以破位确认口径为准"],
+    }
+
+
 def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float | None) -> list[dict]:
     """仅使用已校验的盘中报价。两种风险分别取当前最高档，跳档时不补发低档。"""
     stamp = q["quote_time"]
@@ -675,6 +727,8 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
             name = names.get(code) or q.get("name") or code
             if mode == "intraday" and eff["market_status"] == "trading":
                 found.extend(_price_alerts(code, name, q, cfg.sell, cost))
+                if seal_alert := _seal_weak_alert(code, name, q, today):
+                    found.append(seal_alert)
             if price_only:
                 continue
             hist = _completed_history(code)

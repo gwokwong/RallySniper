@@ -245,28 +245,39 @@ def _gate(cfg, today, prev):
     return ""
 
 
-def _notify(item, today, gate):
+def _build_push(item, gate):
+    """构建单票待推送项（不发送）。返回 dict(dedup/label/title/body) 或 None。
+
+    质量闸门（bt_wzq_gate 回测，2026-12-16 接入）：突破后价格勉强站上触发价(<1%)
+    是全场最差档（T+1 -2.42%/T+5 -3.66%），不发「买入候选」提醒、降级为观察通道；
+    脱离≥3% 为质量确认档（T+1 +5.02%/胜率71.3%）。质量回升后可再发正式提醒。
+    """
     stage = item["stage"]
     if stage == "confirmed" and gate:
-        return
-    # 质量闸门（bt_wzq_gate 回测，2026-12-16 接入）：突破后价格勉强站上触发价(<1%)
-    # 是全场最差档（T+1 -2.42%/T+5 -3.66%），不发「买入候选」提醒、降级为观察通道；
-    # 脱离≥3% 为质量确认档（T+1 +5.02%/胜率71.3%）。质量回升后可再发正式提醒。
+        return None
     push_stage = stage
     if stage == "confirmed":
         try:
             gain = (float(item["price"]) / float(item["trigger_price"]) - 1) * 100
             if gain < 1.0:
-                item["note"] = (f"{item['note']}｜脱离触发价仅{gain:.1f}%<1%，"
-                                "回测该档 T+5 -3.66%（最差），质量闸门降级为观察")
+                if "质量闸门降级为观察" not in item["note"]:
+                    item["note"] = (f"{item['note']}｜脱离触发价仅{gain:.1f}%<1%，"
+                                    "回测该档 T+5 -3.66%（最差），质量闸门降级为观察")
                 push_stage = "reclaimed"
             elif gain >= 3.0:
-                item["note"] = (f"{item['note']}｜脱离触发价{gain:.1f}%≥3%，"
-                                "质量确认档（回测 T+1 +5.02%/胜率71.3%）")
+                if "质量确认档" not in item["note"]:
+                    item["note"] = (f"{item['note']}｜脱离触发价{gain:.1f}%≥3%，"
+                                    "质量确认档（回测 T+1 +5.02%/胜率71.3%）")
         except (KeyError, TypeError, ZeroDivisionError, ValueError):
             pass
     if push_stage not in ("reclaimed", "confirmed", "invalid", "chased"):
-        return
+        return None
+    # 去重键用推送档位：降级观察=confirmed_obs（质量回升后仍可再发 confirmed）。
+    # 已推送过且无投递错误 → 不再推送；有 delivery_error（部分渠道未送达）→ 允许重建推送以重试。
+    dedup = stage if push_stage == stage else f"{stage}_obs"
+    repeat = dedup in item["notified"]
+    if repeat and not item.get("delivery_error"):
+        return None
     label = STAGES[push_stage]
     body = (f"{item['name']}({item['code']})｜昨日{item['background']}｜{label}"
             f"\n行情 {item['quote_time']}，现价{item['price']}，分时均价{item['vwap']}"
@@ -276,26 +287,60 @@ def _notify(item, today, gate):
                  f"防守位{item['defense']:.3f}；昨日低点{item['stop']}")
     if gate:
         body += f"\n市场确认暂停：{gate}"
-    body += "\n买入候选不等于成交；不自动下单。当天新买A股不能当日卖出。规则待前瞻验证。"
-    # 去重键用推送档位：降级观察=confirmed_obs（质量回升后仍可再发 confirmed）
-    dedup = stage if push_stage == stage else f"{stage}_obs"
-    if dedup not in item["notified"]:
-        notifications.add(f"【盘中弱转强·{label}】{item['name']}", body, [], kind="market")
-        item["notified"].append(dedup)
-    sent = item.setdefault("mail_sent", {}).setdefault(dedup, [])
-    failures = []
-    for channel in load_config().notification:
-        if not channel.enabled or channel.id in sent:
-            continue
-        results = notifier.broadcast([channel], f"【盘中弱转强·{label}】{today} {item['name']}", body, [])
-        if results and all(r.get("success") for r in results):
-            sent.append(channel.id)
-        else:
-            failures.append(channel.name or channel.id)
-    if failures:
-        item["delivery_error"] = "邮件未送达，将重试：" + "、".join(failures)
+    return {"dedup": dedup, "label": label, "body": body, "item": item, "repeat": repeat}
+
+
+def send_batch(pushes: list[dict], today: str) -> None:
+    """同一轮扫描的推送合并为一封邮件发送（用户诉求：同时段提醒一起分析）。
+
+    站内通知仍逐条入列表（repeat 条目不重复入站内）；邮件只发一封，
+    条目用分隔线隔开。每条按自身 mail_sent 记账：重试轮次只补未送达渠道，
+    广播取各条待发渠道的并集；失败渠道在条目上标记重试。
+    """
+    if not pushes:
+        return
+    channels = [ch for ch in load_config().notification if ch.enabled]
+    for p in pushes:
+        item = p["item"]
+        if not p.get("repeat"):
+            notifications.add(f"【盘中弱转强·{p['label']}】{item['name']}", p["body"], [], kind="market")
+            item["notified"].append(p["dedup"])
+    if not channels:
+        return
+    if len(pushes) == 1:
+        p = pushes[0]
+        title = f"【盘中弱转强·{p['label']}】{today} {p['item']['name']}"
+        body = p["body"] + "\n买入候选不等于成交；不自动下单。当天新买A股不能当日卖出。规则待前瞻验证。"
     else:
-        item.pop("delivery_error", None)
+        n_confirm = sum(1 for p in pushes if p["label"] in ("确认", "质量确认"))
+        title = f"【盘中弱转强】{today} 共{len(pushes)}条"
+        if n_confirm:
+            title += f"（买入候选{n_confirm}）"
+        sep = "\n\n────────────────────\n\n"
+        body = sep.join(p["body"] for p in pushes)
+        body += ("\n\n买入候选不等于成交；不自动下单。当天新买A股不能当日卖出。"
+                 "规则待前瞻验证。")
+    pending = set()
+    for p in pushes:
+        item = p["item"]
+        sent = item.setdefault("mail_sent", {}).setdefault(p["dedup"], [])
+        pending.update(ch.id for ch in channels if ch.id not in sent)
+    targets = [ch for ch in channels if ch.id in pending]
+    if not targets:
+        for p in pushes:
+            p["item"].pop("delivery_error", None)
+        return
+    results = notifier.broadcast(targets, title, body, [])
+    failed = {r.get("channel_id") for r in (results or []) if not r.get("success")}
+    for p in pushes:
+        item = p["item"]
+        sent = item.setdefault("mail_sent", {}).setdefault(p["dedup"], [])
+        sent.extend(ch.id for ch in targets if ch.id not in failed and ch.id not in sent)
+        if failed:
+            names = [ch.name or ch.id for ch in targets if ch.id in failed]
+            item["delivery_error"] = "邮件未送达，将重试：" + "、".join(names)
+        else:
+            item.pop("delivery_error", None)
 
 
 def poll():
@@ -325,6 +370,7 @@ def poll():
         state.update(gate=gate, last_scan=now.isoformat(timespec="seconds"), error=None)
         quotes = ds.spot_quote_map([it["code"] for it in state["items"]]) if state["items"] else {}
         received_at = datetime.now(SH)
+        pushes: list[dict] = []
         for item in state["items"]:
             try:
                 sample = _sample(quotes.get(item["code"], {}), received_at)
@@ -349,9 +395,16 @@ def poll():
             if old != item["stage"]:
                 state["events"].append({**event, "sample": {"price": sample["price"], "quote_time": sample["quote_time"]}})
             try:
-                _notify(item, today, gate)
+                push = _build_push(item, gate)
+                if push:
+                    pushes.append(push)
             except Exception as exc:  # noqa: BLE001
                 item["delivery_error"] = str(exc)[:120]
+        try:
+            send_batch(pushes, today)
+        except Exception as exc:  # noqa: BLE001
+            for p in pushes:
+                p["item"]["delivery_error"] = str(exc)[:120]
         state["events"] = state["events"][-200:]
         _write(state)
         return {"success": True, "checked": len(state["items"]), "gate": gate}
