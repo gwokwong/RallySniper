@@ -764,6 +764,16 @@ def _bingdian_job() -> None:
         print(f"[scheduler] 冰点雷达失败: {exc}")
 
 
+def _bingdian_tail_job() -> None:
+    """冰点雷达尾盘版（14:35）：终版抄底候选 + 执行口径，独立每日防重。"""
+    try:
+        r = bingdianwatch.tail_check()
+        if r.get("kind") == "tail":
+            print(f"[scheduler] 冰点雷达尾盘: 预估 {r['est']}% 已推送终版候选")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 冰点雷达尾盘失败: {exc}")
+
+
 def _tailpick_job(label: str = "尾盘") -> None:
     """尾盘优选（14:35 / 15:38 明日候选版）：≤4 只个股 + ETF 建议，邮件推送。"""
     try:
@@ -1498,6 +1508,14 @@ def start() -> dict[str, Any]:
             trigger=IntervalTrigger(minutes=10, timezone="Asia/Shanghai"),
             id="bingdian_radar", max_instances=1, coalesce=True,
         )
+        if _scheduler.get_job("bingdian_tail"):
+            _scheduler.remove_job("bingdian_tail")
+        bt_h, bt_m = (getattr(cfg.scan, "tailpick_time", "14:35") or "14:35").split(":")
+        _scheduler.add_job(
+            _bingdian_tail_job,
+            trigger=CronTrigger(hour=int(bt_h), minute=int(bt_m), timezone="Asia/Shanghai"),
+            id="bingdian_tail", max_instances=1, coalesce=True,
+        )
         if getattr(cfg.scan, "holdings_digest_enabled", True):
             _scheduler.add_job(
                 _holdings_digest_job, args=["早盘"],
@@ -1781,6 +1799,14 @@ def refresh() -> dict[str, Any]:
             _bingdian_job,
             trigger=IntervalTrigger(minutes=10, timezone="Asia/Shanghai"),
             id="bingdian_radar", max_instances=1, coalesce=True,
+        )
+        if _scheduler.get_job("bingdian_tail"):
+            _scheduler.remove_job("bingdian_tail")
+        bt_h, bt_m = (getattr(cfg.scan, "tailpick_time", "14:35") or "14:35").split(":")
+        _scheduler.add_job(
+            _bingdian_tail_job,
+            trigger=CronTrigger(hour=int(bt_h), minute=int(bt_m), timezone="Asia/Shanghai"),
+            id="bingdian_tail", max_instances=1, coalesce=True,
         )
         if getattr(cfg.scan, "holdings_digest_enabled", True):
             for jid in ("holdings_digest_am", "holdings_digest_pm"):

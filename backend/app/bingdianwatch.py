@@ -21,7 +21,9 @@
   抽样均值标准误 ≈0.12%，远小于阈值判定所需精度。收盘复核为准。
 
 邮件：预估动量触及阈值当日一封「冰点雷达·抄底候选」（合并三类，防重每日一次）；
-盘后情绪面板确认冰点期再补一封「冰点日确认」（次日低吸口径）。提醒≠成交，不自动下单。
+14:35 尾盘任务再发一封「冰点雷达·尾盘抄底」终版名单+执行口径（独立防重，用户
+2026-12-16 要求尾盘通知执行抄底）；盘后情绪面板确认冰点期再补一封「冰点日确认」
+（次日低吸口径）。提醒≠成交，不自动下单。
 """
 from __future__ import annotations
 
@@ -39,14 +41,15 @@ DATA = Path(__file__).resolve().parents[1] / "data" / "bingdian_watch"
 SH = ZoneInfo("Asia/Shanghai")
 RULES = {
     "start": "09:35", "end": "14:55",     # 盘中雷达时窗（与 dipwatch 一致）
+    "tail_start": "14:30",                # 尾盘任务最早执行时刻（调度 14:35）
     "eq_sample_per_group": 150,           # 分层抽样每组只数（60/00/30/68/其他）
     "eq_cache_seconds": 300,              # 等权抽样缓存（避免频繁打行情源）
     "max_list": 10,                       # 每类候选邮件最多展示条数
 }
 
 _lock = threading.Lock()
-_state: dict = {"date": "", "sent": False, "est": None, "candidates": None,
-                "confirmed": False, "events": []}
+_state: dict = {"date": "", "sent": False, "tail_sent": False, "est": None,
+                "candidates": None, "confirmed": False, "events": []}
 _eq_cache: dict = {"at": 0.0, "value": None}
 
 
@@ -64,7 +67,8 @@ def _load() -> dict:
 def _save() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     from .scanstore import _atomic_write
-    payload = {k: _state.get(k) for k in ("date", "sent", "est", "candidates", "confirmed")}
+    payload = {k: _state.get(k) for k in ("date", "sent", "tail_sent", "est",
+                                          "candidates", "confirmed")}
     payload["events"] = (_state.get("events") or [])[-50:]
     _atomic_write(DATA / f"{payload['date']}.json", payload)
 
@@ -75,6 +79,7 @@ def _ensure_state() -> None:
         if _state.get("date") != today:
             saved = _load()
             _state.update({"date": today, "sent": bool(saved.get("sent")),
+                           "tail_sent": bool(saved.get("tail_sent")),
                            "est": saved.get("est"), "candidates": saved.get("candidates"),
                            "confirmed": bool(saved.get("confirmed")),
                            "events": saved.get("events") or []})
@@ -327,6 +332,53 @@ def poll() -> dict:
     return {"success": True, "est": est["est"], "candidates": cand}
 
 
+def tail_check() -> dict:
+    """尾盘抄底通知（14:35 调度，v2.0.35）：冰点日尾盘终版候选 + 执行口径。
+
+    独立于盘中 poll() 的每日防重（tail_sent 单独计数）——盘中已发过仍会发，
+    因为盘中邮件是「预警」，尾盘邮件是「可执行的终版名单」（用户 2026-12-16
+    明确要求：冰点日尾盘通知，尾盘抄底）。
+    """
+    _ensure_state()
+    today = _today()
+    status = ds.market_status()
+    if status["status"] != "trading":
+        return {"success": True, "reason": "非交易时段"}
+    hm = status["time"][:5]
+    if hm < RULES["tail_start"]:
+        return {"success": True, "reason": f"未到尾盘({hm})"}
+    if _state.get("tail_sent"):
+        return {"success": True, "reason": "尾盘已推送"}
+    est = estimate_mom5()
+    if est is None:
+        return {"success": True, "reason": "预估数据不足，跳过"}
+    th = float(load_config().market_regime.momentum_dead_low)
+    if est["est"] > th:
+        return {"success": True, "reason": f"预估 {est['est']:.2f}% 未触冰点(≤{th:g}%)",
+                "est": est["est"]}
+    cand = collect_candidates(today)
+    judge = (f"收盘确认 mom5={est['est']:+.2f}%" if est.get("confirmed")
+             else f"预估 mom5={est['est']:+.2f}%（收盘复核为准）")
+    title = f"【冰点雷达·尾盘抄底】{today} {judge} ≤ {th:g}%｜终版候选 {len(cand['dip'])+len(cand['first_board'])+len(cand['guishou'])} 只"
+    body = (f"尾盘判定：{judge}。\n\n终版抄底候选（只做结构化，不接刀全市场）：\n"
+            + _fmt_candidates(cand)
+            + "\n\n尾盘执行口径：\n"
+              "- A 类（水下爆量承接）：14:40~14:55 分批限价买入，不追盘中高点；\n"
+              "- B 类（冰点日首板）：只列入观察，买入等次日晋级确认；\n"
+              "- C 类（鬼手抄底）：信号为盘后口径，尾盘仅按收盘价附近的低吸价参考；\n"
+              "- 若候选尾盘已自低点反弹 >2%，放弃追价，等次日低吸。"
+            + RISK_NOTE)
+    _broadcast(title, body)
+    with _lock:
+        _state["tail_sent"] = True
+        _state["events"] = (_state.get("events") or []) + [{
+            "time": datetime.now(SH).isoformat(timespec="seconds"),
+            "kind": "tail", "est": est["est"], "dip": len(cand["dip"]),
+            "first_board": len(cand["first_board"]), "guishou": len(cand["guishou"])}]
+        _save()
+    return {"success": True, "kind": "tail", "est": est["est"], "candidates": cand}
+
+
 def confirm_from_panel(panel: dict) -> dict | None:
     """盘后情绪面板判定冰点期 → 「冰点日确认」邮件（次日低吸口径，每日一封）。"""
     _ensure_state()
@@ -354,5 +406,6 @@ def status() -> dict:
     _ensure_state()
     with _lock:
         return {"date": _state.get("date"), "sent": _state.get("sent"),
+                "tail_sent": _state.get("tail_sent"),
                 "est": _state.get("est"), "confirmed": _state.get("confirmed"),
                 "candidates": _state.get("candidates"), "rules": RULES}

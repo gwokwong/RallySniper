@@ -58,8 +58,9 @@ class BingDianRadar(unittest.TestCase):
         self.patchers.append(cfg_p)
         for p in self.patchers[:-1]:
             p.start()
-        bingdianwatch._state.update({"date": "", "sent": False, "est": None,
-                                     "candidates": None, "confirmed": False, "events": []})
+        bingdianwatch._state.update({"date": "", "sent": False, "tail_sent": False,
+                                     "est": None, "candidates": None,
+                                     "confirmed": False, "events": []})
         bingdianwatch._eq_cache.update({"at": 0.0, "value": None})
 
     def tearDown(self):
@@ -220,6 +221,71 @@ class BingDianRadar(unittest.TestCase):
     def test_fmt_candidates_empty_notes_no_knife(self):
         out = bingdianwatch._fmt_candidates({"dip": [], "first_board": [], "guishou": []})
         self.assertIn("接刀", out)
+
+    # ---------- 尾盘抄底通知（v2.0.35） ----------
+
+    def test_tail_check_fires_even_if_intraday_sent(self):
+        """尾盘触阈 → 终版邮件（独立于盘中防重）：盘中已发仍发尾盘版。"""
+        cand = {"dip": [{"code": "600160", "name": "上海贝岭", "gain": -1.2,
+                         "volume_ratio": 2.8}],
+                "first_board": [], "guishou": [{"code": "600699"}]}
+        bingdianwatch._state["sent"] = True       # 盘中已发过预警
+        with patch.object(ds, "market_status",
+                          return_value={"status": "trading", "time": "14:35:00"}), \
+             patch.object(bingdianwatch, "estimate_mom5", return_value=est_dict(-5.6)), \
+             patch.object(bingdianwatch, "collect_candidates", return_value=cand):
+            r = bingdianwatch.tail_check()
+        self.assertTrue(r["success"])
+        self.assertEqual(r["kind"], "tail")
+        self.assertEqual(len(self.sent), 1)
+        title, body = self.sent[0]
+        self.assertIn("尾盘抄底", title)
+        self.assertIn("-5.60", title)
+        self.assertIn("上海贝岭", body)
+        self.assertIn("14:40~14:55", body)        # A 类分批执行口径
+        self.assertIn("次日晋级确认", body)        # B 类观察口径（即使为空也保留规则）
+        self.assertIn("反弹 >2%", body)            # 不追价纪律
+        self.assertIn("T+10", body)
+        self.assertTrue(bingdianwatch._state["tail_sent"])
+
+    def test_tail_check_dedup_and_threshold(self):
+        """尾盘每日一封；未触阈值不发。"""
+        with patch.object(ds, "market_status",
+                          return_value={"status": "trading", "time": "14:36:00"}), \
+             patch.object(bingdianwatch, "estimate_mom5", return_value=est_dict(-5.1)), \
+             patch.object(bingdianwatch, "collect_candidates",
+                          return_value={"dip": [], "first_board": [], "guishou": []}):
+            r1 = bingdianwatch.tail_check()
+            r2 = bingdianwatch.tail_check()
+        self.assertEqual(r1["kind"], "tail")
+        self.assertIn("尾盘已推送", r2["reason"])
+        self.assertEqual(len(self.sent), 1)
+        with patch.object(ds, "market_status",
+                          return_value={"status": "trading", "time": "14:40:00"}), \
+             patch.object(bingdianwatch, "estimate_mom5", return_value=est_dict(-3.4)):
+            r3 = bingdianwatch.tail_check()       # 已防重，再验阈值分支重置状态
+        bingdianwatch._state["tail_sent"] = False
+        with patch.object(ds, "market_status",
+                          return_value={"status": "trading", "time": "14:40:00"}), \
+             patch.object(bingdianwatch, "estimate_mom5", return_value=est_dict(-3.4)):
+            r4 = bingdianwatch.tail_check()
+        self.assertIn("未触冰点", r4["reason"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_tail_check_time_guard(self):
+        """未到尾盘（<14:30）跳过且不做预估；非交易时段跳过。"""
+        with patch.object(ds, "market_status",
+                          return_value={"status": "trading", "time": "13:00:00"}), \
+             patch.object(bingdianwatch, "estimate_mom5") as m:
+            r = bingdianwatch.tail_check()
+        self.assertIn("未到尾盘", r["reason"])
+        m.assert_not_called()
+        with patch.object(ds, "market_status",
+                          return_value={"status": "closed", "time": "15:30:00"}), \
+             patch.object(bingdianwatch, "estimate_mom5") as m:
+            r2 = bingdianwatch.tail_check()
+        self.assertIn("非交易时段", r2["reason"])
+        m.assert_not_called()
 
     # ---------- 盘后确认 ----------
 
