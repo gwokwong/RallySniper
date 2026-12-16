@@ -172,6 +172,13 @@ def push() -> dict[str, Any]:
     body = "因子读数：" + "｜".join(
         f"{k}={v}" for k, v in p["factors"].items()) + "\n判定：\n- " + "\n- ".join(p["reasons"])
     body += "\n\n系数为建议展示层，真实仓位仍以点火档位（全仓/试错）为准；不构成投资建议。"
+    # 冰点日确认（v2.0.34）：面板判冰点期 → 追加「冰点日确认·抄底候选」邮件
+    if p["state"] == "冰点期":
+        try:
+            from . import bingdianwatch
+            bingdianwatch.confirm_from_panel(p)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[sentimentwatch] 冰点日确认邮件失败: {exc}")
     try:
         notifications.add(title, body, [], kind="sentiment")
         if cfg.notification:

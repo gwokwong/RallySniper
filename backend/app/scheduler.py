@@ -17,7 +17,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from . import auctionwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, market_scan, notifications, notifier, patternwatch, replay, scanstore, signalstore, tdxwatch, wzqwatch
+from . import auctionwatch, bingdianwatch, datasource as ds, etfwatch, sentimentwatch, ignitionwatch, lanban, market_scan, notifications, notifier, patternwatch, replay, scanstore, signalstore, tdxwatch, wzqwatch
 from . import sellwatch, yesterday
 import json
 
@@ -732,14 +732,36 @@ def _signal_eval_job() -> None:
 
 
 def _sentiment_job() -> None:
-    """情绪面板（15:18，收盘数据后）：六态周期标签 + 仓位系数建议。"""
+    """情绪面板（15:18，收盘数据后）：六态周期标签 + 仓位系数建议。
+
+    可靠性修复（v2.0.34）：12-03 起曾因「收盘日线未就绪」当天不重试而连续缺报
+    （历史冰点日因此没有收到任何冰点通知）——未就绪时原地重试 90s×8（约12分钟），
+    仍失败才放弃，保证冰点期判定当天必达。
+    """
     try:
         if ds.market_status()["status"] == "closed":
             return
-        r = sentimentwatch.push()
-        print(f"[scheduler] 情绪面板: {r.get('state')} ×{r.get('coef')}")
+        r: dict = {}
+        for i in range(8):
+            r = sentimentwatch.push()
+            if not r.get("error"):
+                print(f"[scheduler] 情绪面板: {r.get('state')} ×{r.get('coef')}")
+                return
+            if i < 7:
+                _time.sleep(90)
+        print(f"[scheduler] 情绪面板失败(重试8次): {r.get('error')}")
     except Exception as exc:  # noqa: BLE001
         print(f"[scheduler] 情绪面板失败: {exc}")
+
+
+def _bingdian_job() -> None:
+    """冰点雷达（每10分钟，仅交易时段）：预估 mom5 触冰点阈值 → 抄底候选合并邮件。"""
+    try:
+        r = bingdianwatch.poll()
+        if r.get("est") is not None and r.get("candidates"):
+            print(f"[scheduler] 冰点雷达: 预估 {r['est']}% 已推送候选")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scheduler] 冰点雷达失败: {exc}")
 
 
 def _tailpick_job(label: str = "尾盘") -> None:
@@ -1469,6 +1491,13 @@ def start() -> dict[str, Any]:
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
         )
+        if _scheduler.get_job("bingdian_radar"):
+            _scheduler.remove_job("bingdian_radar")
+        _scheduler.add_job(
+            _bingdian_job,
+            trigger=IntervalTrigger(minutes=10, timezone="Asia/Shanghai"),
+            id="bingdian_radar", max_instances=1, coalesce=True,
+        )
         if getattr(cfg.scan, "holdings_digest_enabled", True):
             _scheduler.add_job(
                 _holdings_digest_job, args=["早盘"],
@@ -1745,6 +1774,13 @@ def refresh() -> dict[str, Any]:
             _sentiment_job,
             trigger=CronTrigger(hour=int(sm_h), minute=int(sm_m), timezone="Asia/Shanghai"),
             id="sentiment_panel", max_instances=1, coalesce=True,
+        )
+        if _scheduler.get_job("bingdian_radar"):
+            _scheduler.remove_job("bingdian_radar")
+        _scheduler.add_job(
+            _bingdian_job,
+            trigger=IntervalTrigger(minutes=10, timezone="Asia/Shanghai"),
+            id="bingdian_radar", max_instances=1, coalesce=True,
         )
         if getattr(cfg.scan, "holdings_digest_enabled", True):
             for jid in ("holdings_digest_am", "holdings_digest_pm"):
