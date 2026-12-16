@@ -98,6 +98,20 @@ def prepare():
     except Exception as exc:
         pool = []
         errors.append(f"昨日涨停池：{exc}")
+    # 封板时间排序因子（2026-12-16，12句忠告 R6 成立）：昨日首封越早，次日连板率与
+    # 隔夜溢价越高（≤10:00 连板率 34.6%/隔夜+3.75% vs >14:30 连板率 11.2%）。
+    # 池数据缺失时跳过，不阻断候选。seal_rank：≤10:00=3 / ≤11:30=2 / ≤14:00=1 / 尾盘=0。
+    seal_map: dict[str, str] = {}
+    for p in pool:
+        c = str(p.get("code") or "").zfill(6)
+        fs = str(p.get("first_seal") or "")
+        if c and len(fs) == 6:
+            seal_map[c] = fs
+    for item in candidates.values():
+        fs = seal_map.get(item["code"])
+        if fs:
+            item["first_seal"] = f"{fs[:2]}:{fs[2:4]}"
+            item["seal_rank"] = 3 if fs <= "100000" else 2 if fs <= "113000" else 1 if fs <= "140000" else 0
     gate = ""
     reg = cfg.market_regime
     if reg.ignition_bomb_gate_enabled:
@@ -236,7 +250,8 @@ def check(phase):
                         (row.get("price") and not market_scan.pass_filter(
                             row["code"], row["name"], row["price"], cfg.market_filter.model_dump())[0])):
                     row.update(decision="放弃", note="不符合当前板块或价格筛选")
-            rows.sort(key=lambda x: ({"可考虑": 0, "观察": 1, "放弃": 2}[x["decision"]], x["code"]))
+            rows.sort(key=lambda x: ({"可考虑": 0, "观察": 1, "放弃": 2}[x["decision"]],
+                                     -x.get("seal_rank", 0), x["code"]))
             report = {"items": rows, "median": median, "sample_count": n,
                       "time": now.isoformat(timespec="seconds"), "delivered": []}
             phases[phase] = report
@@ -254,8 +269,9 @@ def check(phase):
             price = f"{item['price']:.2f}（{item['gap']:+.2f}%），参考上限{item['max_buy']:.2f}" if item.get("price") else "无有效报价"
             if item.get("defense"):
                 price += f"，防守位{item['defense']:.2f}"
+            seal_note = f"｜昨日{item['first_seal']}封板" if item.get("first_seal") else ""
             changed = f"；提前{item['previous_decision']}→本次{item['decision']}" if item.get("previous_decision") else ""
-            lines.append(f"- 【{item['decision']}】{item['name']}({item['code']}) {'/'.join(item['sources'])}｜{price}｜{item['note']}{changed}")
+            lines.append(f"- 【{item['decision']}】{item['name']}({item['code']}) {'/'.join(item['sources'])}{seal_note}｜{price}｜{item['note']}{changed}")
             signals.append({"code": item["code"], "name": item["name"], "strategy": "竞价买入参考",
                             "stage": "watch", "stage_label": item["decision"], "price": item.get("price", ""),
                             "change_pct": item.get("gap"), "quote_time": item.get("quote_time"), "reasons": [item["note"]]})

@@ -37,7 +37,8 @@ from .scanstore import _atomic_write
 DATA = Path(__file__).resolve().parents[1] / "data" / "dip_watch"
 SH = ZoneInfo("Asia/Shanghai")
 RULES = {"band_low": -0.02, "band_high": 0.015, "vr_min": 2.5,
-         "pool_days": 10, "start": "09:35", "end": "14:30"}
+         "pool_days": 10, "start": "09:35", "end": "14:55",
+         "surge_after": "14:40", "surge_min": 0.02}   # R9：尾盘急拉捕捉（次日低吸衔接）；窗口延至14:55
 
 _lock = threading.Lock()
 _state: dict = {"date": "", "pool": [], "pool_built": "", "sent": set(), "events": []}
@@ -59,6 +60,37 @@ def _save(state: dict) -> None:
     payload = dict(state)
     payload["sent"] = sorted(state["sent"])
     _atomic_write(DATA / f"{state['date']}.json", payload)
+
+
+def _prev_trading_date(today: str) -> str | None:
+    """今日前一交易日（YYYYMMDD）。"""
+    try:
+        dates = ds._trading_dates_back(2)
+    except Exception:  # noqa: BLE001
+        return None
+    return dates[-2] if len(dates) >= 2 else None
+
+
+def surge_file(date: str) -> Path:
+    return DATA / f"surge_{date}.json"
+
+
+def _save_surge(date: str, items: list[dict]) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    _atomic_write(surge_file(date), {"date": date, "items": items})
+
+
+def _prev_tail_surge_codes(today: str) -> list[str]:
+    """昨日尾盘急拉名单（忠告 R9：尾盘急拉次日低开率 80.9%，低开=水下埋伏窗口）。"""
+    prev = _prev_trading_date(today)
+    if not prev:
+        return []
+    try:
+        data = json.loads(surge_file(prev).read_text())
+        return [str(x.get("code") or "").zfill(6) for x in data.get("items", [])
+                if str(x.get("code") or "").zfill(6)]
+    except (FileNotFoundError, ValueError, OSError):
+        return []
 
 
 def _recent_limitup_codes(today: str, days: int) -> list[str]:
@@ -96,6 +128,14 @@ def build_pool() -> dict[str, list[str]]:
     if lu:
         codes.update(lu)
         sources["近10日涨停"] = lu
+    try:
+        ts = _prev_tail_surge_codes(today)
+        ts = [c for c in ts if c]  # 已 zfill
+        if ts:
+            codes.update(ts)
+            sources["昨日尾盘急拉"] = ts
+    except Exception:  # noqa: BLE001
+        pass
     try:
         watch = duanbanwatch._load() or {}
         db = [str(x.get("code") or "").zfill(6) for x in watch.get("items", [])]
@@ -190,7 +230,8 @@ def poll() -> dict:
         return {"success": True, "reason": f"时段外({hm})", "alerts": []}
     with _lock:
         if _state.get("date") != today:
-            _state.update({"date": today, "pool": [], "pool_built": "", "sent": set(), "events": []})
+            _state.update({"date": today, "pool": [], "pool_built": "", "sent": set(), "events": [],
+                           "snap_1430": None, "surge_saved": "", "surge_count": 0})
         sent = set(_state.get("sent", set()))
     pool = build_pool()
     codes = pool["codes"]
@@ -215,6 +256,34 @@ def poll() -> dict:
             _state["sent"] = _state.get("sent", set()) | {a["code"] for a in alerts}
             _state["events"] = (_state.get("events", []) + alerts)[-200:]
             _save({"date": today, "sent": sorted(_state["sent"]), "events": _state["events"]})
+
+    # 尾盘急拉捕捉（忠告 R9：尾盘30分钟涨2%+ → 次日低开率 80.9%）。
+    # 14:30~14:35 记录白名单价格快照；≥14:40 对比现价，涨幅≥2% 落盘 surge_YYYYMMDD.json，
+    # 次日 build_pool 并入「昨日尾盘急拉」来源，衔接水下低吸窗口。
+    if hm >= "14:30" and not _state.get("snap_1430"):
+        with _lock:
+            _state["snap_1430"] = {c: float(q["price"]) for c, q in quotes.items()
+                                   if q.get("price") and np.isfinite(float(q["price"]))}
+    if hm >= RULES["surge_after"] and _state.get("snap_1430") and _state.get("surge_saved") != today:
+        surges = []
+        for c, q in quotes.items():
+            base = _state["snap_1430"].get(c)
+            if base and q.get("price"):
+                try:
+                    g = float(q["price"]) / base - 1
+                except (TypeError, ZeroDivisionError):
+                    continue
+                if np.isfinite(g) and g >= RULES["surge_min"]:
+                    surges.append({"code": c, "name": q.get("name") or c,
+                                   "surge_pct": round(g * 100, 2), "price": q.get("price")})
+        if surges:
+            try:
+                _save_surge(today, surges)
+                with _lock:
+                    _state["surge_saved"] = today
+                    _state["surge_count"] = len(surges)
+            except Exception:  # noqa: BLE001
+                pass
     return {"success": True, "alerts": alerts, "pool": len(codes), "sent_count": len(sent)}
 
 
@@ -248,4 +317,6 @@ def status() -> dict:
                 "pool_built": _state.get("pool_built"),
                 "sources": {k: len(v) for k, v in (_state.get("sources") or {}).items()},
                 "sent": sorted(_state.get("sent") or []),
+                "surge_saved": _state.get("surge_saved"),
+                "surge_count": _state.get("surge_count", 0),
                 "rules": RULES}

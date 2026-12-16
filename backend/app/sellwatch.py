@@ -601,6 +601,19 @@ def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float 
                 add("冲高回落", 2 if pullback >= escalate else 1,
                     f"日内高点 {high:.2f}" + ("（触涨停板）" if touched_limit else "")
                     + f"，现价 {cur:.2f}，回落 {pullback:.2f}%，较昨收 {q['change_pct']:+.2f}%")
+    # 急拉不板（2026-12-16，12句忠告 R10 强成立）：日内急拉≥4%且未触涨停、已自高点
+    # 回落 1.5%~warn%、仍红盘 → 预警。回测：急拉不板当日回落率 74.6%（封板对照 20.3%），
+    # 自高点 T+1 胜率仅 32%。回落 ≥warn% 后由「冲高回落」接管，此处只做提前量；
+    # 时窗 09:45~14:00（午后急拉已属尾盘行为，另由尾盘通道处理）。
+    hhmm = stamp[8:12] if len(stamp) >= 12 else ""
+    spike_pct = round((high / pre - 1) * 100, 2) if (pre and high) else 0.0
+    pull_now = round((1 - cur / high) * 100, 2) if (high and cur) else 0.0
+    if (rules.price_alert_enabled and pre and high and cur
+            and "0945" <= hhmm <= "1400" and spike_pct >= 4.0 and not touched_limit
+            and 1.5 <= pull_now < warn and cur >= pre):
+        add("急拉不板", 1,
+            f"日内急拉 {spike_pct:.1f}%（高点 {high:.2f}）未触涨停，已自高点回落 {pull_now:.1f}%，"
+            f"较昨收 {q['change_pct']:+.2f}%；急拉不板当日回落率 74.6%（5年回测），注意减仓")
     return alerts
 
 

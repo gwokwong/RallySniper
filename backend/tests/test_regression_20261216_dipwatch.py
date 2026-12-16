@@ -105,8 +105,8 @@ class DipWatch(unittest.TestCase):
         r = dipwatch.poll()
         # 折算: 2.35e8 / frac(10:00→0.25) / 1e8 ≈ 9.4 ≥2.5 → 触发
         self.assertEqual(len(r["alerts"]), 1)
-        # 时段外不扫描
-        self.ms.return_value = {"status": "trading", "time": "14:35:00"}
+        # 时段外不扫描（v2.0.32 起窗口延至 14:55 以捕捉尾盘急拉，14:58 为时段外）
+        self.ms.return_value = {"status": "trading", "time": "14:58:00"}
         dipwatch._state["sent"] = set()
         self.assertIn("时段外", dipwatch.poll()["reason"])
         self.ms.return_value = {"status": "closed", "time": "12:00:00"}
