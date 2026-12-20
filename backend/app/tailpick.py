@@ -55,7 +55,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from . import datasource as ds
-from . import market_scan, notifications, notifier
+from . import mainwave, market_scan, notifications, notifier
 from .config import load_config
 
 STATE_DIR = Path(__file__).resolve().parents[1] / "data"
@@ -889,6 +889,21 @@ def compose(label: str) -> dict[str, Any] | None:
         if filled:
             tech_note = (f"\n（其中 {tech_total} 只为技术补位：{'/'.join(filled)}；"
                          "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望，仅作观察）")
+    # 「等确认不等便宜」标注（2026-12-20 对照回测 reports/zt_pullback_fanbao_confirm.py）：
+    # 回踩途中提前潜伏 T+2 验证段 −0.00%（≈白忙），等放量反包确认 46.5%/+0.24%。
+    # 技术补位票若主升浪上涨战法正处 watch（观察中）阶段（如涨停回调缩量回踩
+    # 待确认），行内明示"待反包确认"，不给买入暗示。
+    for s in picked:
+        if s.get("pool") != "technical":
+            continue
+        try:
+            sigs = mainwave.analyze_stock(s["code"], {}, None)
+        except Exception:
+            sigs = []
+        up_watch = [x["strategy"] for x in sigs
+                    if x.get("direction") == "up" and x.get("stage") == "watch"]
+        if up_watch:
+            s["fanbao_note"] = "、".join(up_watch) + "观察中·待反包确认（未确认不买）"
     _mark_box_top(picked, today, fetch=True)
     etf = etf_advice()
     pre = _etf_pre() if _trading() else {"buy": [], "sell": [], "near": []}
@@ -936,6 +951,8 @@ def _stock_line(s: dict[str, Any]) -> str:
     stamp = s.get("quote_time")
     when = f"{stamp[8:10]}:{stamp[10:12]}:{stamp[12:]} " if stamp else ""
     band_tag = "" if s["pool"] == "strategy" else f"·{s.get('band', '核心')}档"
+    if s.get("fanbao_note"):
+        lead += f"｜{s['fanbao_note']}"
     return (f"\n- {s['name']}({s['code']}) {when}扫描价 {s['price']}（{s['pct']:+.2f}%）"
             f"｜信号 {s['signal']}"
             + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
@@ -1013,7 +1030,9 @@ def push(label: str = "尾盘") -> dict[str, Any]:
                 body += _stock_line(s)
         if tech_list:
             body += (f"\n\n【个股·技术补位 {len(tech_list)} 只（仅观察，非买入建议）】"
-                     "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望")
+                     "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望；"
+                     "涨停缩量回踩对照回测（5年全市场）：回踩途中提前潜伏 T+2 -0.00%（验证段）≈白忙，"
+                     "等放量反包确认 46.5%/+0.24%——未出现反包确认前只观察不动手")
             for s in tech_list:
                 body += _stock_line(s)
         body += ("\n\n回测警示：裸涨幅档尾盘买入为负期望，以策略命中/水下爆量为主；"

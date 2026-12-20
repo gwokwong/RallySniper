@@ -922,6 +922,13 @@ def analyze_stock(code: str, strategy_rules: dict[str, Any],
                     out[-1]["reasons"] = list(out[-1]["reasons"]) + [tag]
             except (KeyError, TypeError, ValueError):
                 pass
+        # 离场纪律（2026-12-20「等确认 vs 等便宜」对照回测 reports/zt_pullback_fanbao_confirm.py）：
+        # 反包确认买入后持有期快速衰减——T+2 +0.24%（唯一为正离场点）→ T+3 −0.25%
+        # → T+5 −0.91%。提示短持复核；冲高兑现由 sellwatch 主动止盈通道并行处理，
+        # 此处只改文案不叠加新逻辑。
+        if stage == "trigger" and sname == "洗盘反包":
+            out[-1]["reasons"] = list(out[-1]["reasons"]) + [
+                "离场纪律：确认买入后 T+2 收盘为最优复核兑现点（回测第3日起持有期望转负）"]
     out.sort(key=lambda x: x["strength"], reverse=True)
     return out
 
