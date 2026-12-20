@@ -1165,8 +1165,19 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
     result = sellwatch.scan(mode, price_only=price_only)
     if not result.get("signals"):
         return result
-    watches = [s for s in result["signals"] if s.get("level") == "观察"]
-    signals = [s for s in result["signals"] if s.get("level") != "观察"]
+    # 用户可能在扫描进行中取消持仓：一律以最新配置为准过滤，取消票的信号不落盘不推送
+    held = {str(c) for c in load_config().holdings}
+    dropped = [s for s in result["signals"] if str(s.get("code")) not in held]
+    live = [s for s in result["signals"] if str(s.get("code")) in held]
+    if dropped:
+        print(f"[scheduler] 丢弃 {len(dropped)} 条已取消持仓的卖出信号: "
+              f"{[s.get('code') for s in dropped]}")
+        result["signals"] = live
+        result["new_count"] = len(live)
+    if not live:
+        return result
+    watches = [s for s in live if s.get("level") == "观察"]
+    signals = [s for s in live if s.get("level") != "观察"]
     cfg = load_config()
     times = max(1, int(cfg.sell.notify_times)) if mode in ("confirm", "limit") else 1
     # 信号验证闭环：卖出预警落盘（down 信号 r<0 算验证正确）
@@ -1181,6 +1192,16 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
     pushed = 0
     titles: list[str] = []
     for i in range(times if signals else 0):
+        # 每轮推送前复核持仓：第1封邮件发出后用户取消持仓 → 剩余提醒自动终止，
+        # 已取消票从标题/正文/表格中剔除（2026-12-20 修复）
+        held_now = {str(c) for c in load_config().holdings}
+        still = [s for s in signals if str(s.get("code")) in held_now]
+        if not still:
+            break
+        if len(still) != len(signals):
+            signals = still
+            names = "、".join(f"{s['name']}({s['code']})" for s in signals[:10])
+            rows = _mail_rows(signals, "sell")
         label = {"intraday": "盘中预警", "confirm": "尾盘确认", "limit": "14:45 涨停日中点复核"}[mode]
         if i:
             label += f"·第{i + 1}次提醒"
@@ -1200,7 +1221,11 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
         titles.append(title)
         if cfg.notification:
             results = notifier.broadcast(cfg.notification, title, body, rows)
-            pushed += sum(1 for r in results if r["success"])
+            pushed += sum(1 for r in results
+                          if isinstance(r, dict) and r.get("success"))
+    # 观察级推送前同样复核持仓（确认段推送期间也可能发生取消）
+    held_now = {str(c) for c in load_config().holdings}
+    watches = [s for s in watches if str(s.get("code")) in held_now]
     if watches:
         strategies = "、".join(dict.fromkeys(s["strategy"] for s in watches))
         title = f"【持仓观察】{strategies} · {len(watches)} 只"
@@ -1210,8 +1235,10 @@ def run_sell_alert(mode: str, *, price_only: bool = False) -> dict[str, Any]:
         titles.append(title)
         if cfg.notification:
             results = notifier.broadcast(cfg.notification, title, body, rows)
-            pushed += sum(1 for r in results if r["success"])
-    return {**result, "pushed_channels": pushed, "title": titles[0],
+            pushed += sum(1 for r in results
+                          if isinstance(r, dict) and r.get("success"))
+    return {**result, "pushed_channels": pushed,
+            "title": titles[0] if titles else "",
             "notify_times": len(titles), "notify_titles": titles}
 
 

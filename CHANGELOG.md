@@ -8,6 +8,23 @@
 
 ---
 
+## v2.0.48（2026-12-20）修复：取消持仓后仍在收卖出提醒邮件（fix: main/sellwatch/scheduler/tests）
+
+**触发**：全量回归发现的既有失败 `tests/test_holdings_cancel_alerts.py`（6 失败 1 错误，在不含 v2.0.47 改动的 HEAD 上同样失败），指向真实 bug——用户取消持仓后，旧卖出信号继续推送邮件。
+
+**根因（两处）**：
+1. `scheduler.run_sell_alert` 全程不复核持仓：scan 返回信号后直接推送；"至少提醒 2 次"循环里第 2 次推送前也不重读配置 → 扫描期间或第 1 封邮件后取消持仓，后续邮件照发、标题/正文/表格仍含已取消票。
+2. `main.holdings_remove` 只改配置不清理 `sellwatch.state` 瞬态（signals/sent_keys/checked_codes/quoted_codes/structures/confirm_peak）→ 取消后旧信号仍出现在 `/api/sell/latest`，残值影响后续去重与冷却。
+
+**修复**：
+- `sellwatch.purge_holding(code)`：取消持仓后按码清理全部卖出提醒瞬态（含 spike_peak）。
+- `main.holdings_remove` 调用 purge；`PUT /api/config` 整体替换配置时对被移除的持仓同样 purge（同口径）。
+- `run_sell_alert`：scan 后立即按最新配置过滤信号（取消票丢弃并打日志，不落盘不推送，`new_count` 同步修正）；"多次提醒"循环每轮推送前复核持仓，有取消则终止剩余提醒并从标题/正文/表格剔除该票；观察级推送前同样复核；`titles` 为空时返回值不再 IndexError；broadcast 结果统计加 `isinstance(r, dict)` 防御。
+
+**验证**：`tests/test_holdings_cancel_alerts.py` 7/7 OK（扫描中取消抑制推送与落盘、第1封邮件后取消终止剩余提醒、第2次提醒按剩余持仓重建标题/正文/表格、落盘期取消丢弃邮件、取消清理瞬态但保留自选、未取消时仍 2 次提醒）；全量 `test_regression_*.py` 50 个用例全部通过（80+64+…）。后端进程未运行，需重启生效。
+
+---
+
 ## v2.0.47（2026-12-20）落地：「涨停缩量回踩 等确认不等便宜」对照回测结论进系统（feat: tailpick/mainwave/tests/reports）
 
 **触发**：用户提供"涨停后缩量回踩"短视频思维框架，要求按该思维回测。产出 `reports/zt_pullback_fanbao_confirm.py`（5年全市场 5,014 只、严格 T+1、扣费 0.13%、训练/验证双段、量纲按来源归一、窗口右端=决策日无前视），报告 `reports/zt_fanbao_confirm.html`。

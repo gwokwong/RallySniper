@@ -619,6 +619,11 @@ def holdings_remove(code: str) -> dict[str, Any]:
     cfg.holdings = [c for c in cfg.holdings if c != code]
     cfg.holding_costs.pop(code, None)
     save_config(cfg)
+    # 取消持仓后同步清理卖出提醒瞬态：旧信号立即停止推送/展示（2026-12-20 修复）
+    try:
+        sellwatch.purge_holding(code)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[main] 清理卖出提醒瞬态失败: {exc}")
     return ok({"codes": list(cfg.holdings)}, "已取消持有标记")
 
 
@@ -632,9 +637,16 @@ def get_config() -> dict[str, Any]:
 @app.put("/api/config")
 def put_config(payload: dict[str, Any]) -> dict[str, Any]:
     try:
+        removed = [c for c in load_config().holdings if c not in (payload.get("holdings") or [])]
         cfg = update_config(payload)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"配置校验失败: {exc}") from exc
+    # 配置编辑移除持仓时，同样清理卖出提醒瞬态（与 holdings_remove 同口径）
+    for c in removed:
+        try:
+            sellwatch.purge_holding(c)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[main] 清理卖出提醒瞬态失败({c}): {exc}")
     if cfg.scan.enabled:
         monitor.start_monitor()
     else:

@@ -898,6 +898,27 @@ def latest() -> list[dict[str, Any]]:
         return list(state.signals)
 
 
+def purge_holding(code: str) -> None:
+    """取消持仓后清理该票的卖出提醒瞬态（2026-12-20 修复）。
+
+    不清理的话：state.signals 里的旧信号会继续在 /api/sell/latest 展示，
+    sent_keys/confirm_peak 等残值也会影响后续行为。调用方（main.holdings_remove）
+    已把该票从配置持仓中移除；本函数只做内存清理，不写配置。
+    """
+    code = _normalize(code)
+    if not code:
+        return
+    with state._lock:
+        state.signals = [s for s in state.signals
+                         if _normalize(s.get("code") or "") != code]
+        state.sent_keys = {k for k in state.sent_keys if f":{code}:" not in k}
+        state.checked_codes.discard(code)
+        state.quoted_codes.discard(code)
+        state.structures.pop(code, None)
+        state.confirm_peak.pop(code, None)
+        state.spike_peak.pop(code, None)
+
+
 def status() -> dict[str, Any]:
     cfg = effective_config()
     with state._lock:
