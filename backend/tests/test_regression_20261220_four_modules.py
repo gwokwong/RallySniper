@@ -3,7 +3,8 @@
 - 水下低吸地量过滤见 test_regression_20261216_dipwatch.py（新增 2 用例）。
 - 本文件覆盖：鬼手抄底/减仓信号附带成交额档位（scan_day），
   scheduler 对大市值鬼手抄底的降级提示，
-  以及「地量倍量」波段信号（严格窗口口径）的触发/反例/推送文案。
+  以及「地量倍量」形态信号（严格窗口口径）的触发/反例/scan_day 集成，
+  与其审计回退（前视偏差证实无优势 → 不得作为买点推送）。
 """
 from contextlib import ExitStack
 from pathlib import Path
@@ -149,7 +150,8 @@ class FourModules(unittest.TestCase):
         self.assertEqual(hits[0]["code"], "600333")
         self.assertIn("amt_tier", hits[0])
 
-    def test_tdx_job_pushes_diliang(self):
+    def test_tdx_job_diliang_not_pushed_as_buy(self):
+        """审计回退验证：地量倍量（前视偏差证实无优势）不得作为买点信号推送。"""
         item = {"code": "600333", "name": "波段测试", "signal": "地量倍量",
                 "price": 7.4, "pct": 5.0, "amt_yi": 1.2, "amt_tier": "小"}
         added = {}
@@ -159,8 +161,11 @@ class FourModules(unittest.TestCase):
         self.patch(notifications, 'add', lambda title, body, rows=None, **k: added.update(title=title, body=body))
         self.patch(notifier, 'broadcast', lambda *a, **k: None)
         scheduler._tdx_job()
-        self.assertIn("地量倍量·波段买点", added.get("body", ""))
-        self.assertIn("持有约5日", added.get("body", ""))
+        body = added.get("body", "")
+        self.assertNotIn("地量倍量·波段买点", body)
+        self.assertNotIn("持有约5日", body)
+        title = added.get("title", "")
+        self.assertNotIn("地量倍量", title)
 
 
 if __name__ == '__main__':

@@ -130,15 +130,17 @@ def _compute_signals(df: pd.DataFrame) -> dict[str, np.ndarray]:
 
 
 def _diliang_beiliang(df: pd.DataFrame, code: str | None = None) -> np.ndarray:
-    """地量倍量（波段买点）：严格窗口口径，与 reports/zt_pullback_four_models.py 模型3一致。
+    """地量倍量（形态观察信号，勿作买点）：严格窗口口径，与 reports/zt_pullback_four_models.py 模型3一致。
 
     低位涨停Z（收盘<MA60）→ Z+3..Z+32 窗口的最低量日 d（且 d 量 < 窗口前高量
-    max(v[z-4..z+1])/3）→ d+1..d+5 内首个倍量阳（量≥前日2倍且收阳）为买点日。
+    max(v[z-4..z+1])/3）→ d+1..d+5 内首个倍量阳（量≥前日2倍且收阳）为信号日。
 
-    6年全市场回测 n=1959：口径C5（次日开盘买→持有5日收盘卖）训练 55.2%/+1.87%、
-    验证 56.0%/+1.10%（基线 47.2%/0.0%）；隔夜口径≈0 → 属波段信号，建议持有约5日。
-    注意：简化口径（仅"近30日有地量+低位涨停+倍量阳"）n=5537 期望塌掉（验证 −0.92%），
-    严格窗口约束是质量所在，勿简化。事件驱动循环只扫涨停日，性能可接受（全市场≈回测38s量级）。
+    ⚠️ 2026-12-20 审计结论（reports/zt_pullback_audit.py）：旧回测的"双段正"
+    （C5 55.4%/+1.72%）来自前视偏差——窗口 argmin 用了买点日之后的量能确认地量。
+    实时可执行口径（窗口裁剪到 ≤j）n=3314：C5 47.2%/+0.41% ≈ 基线 47.5%/+0.19%，
+    验证段 −0.05%，剔除一字板后验证 −0.60%，按日聚合 +0.10% —— **无超额收益**。
+    本函数保留信号产出仅供观察（归入盘尾邮件 others 参考组），不作为买点推送。
+    实现本身是实时口径（scan_day 时窗口裁剪到最新行），无未来函数。
     """
     n = len(df)
     out = np.zeros(n, dtype=bool)
@@ -260,7 +262,7 @@ def _compute_latest(dates: list[str], d: str, window: int) -> dict[str, Any]:
     start_idx = len(dates) - window
     start_date = dates[start_idx]
     d_idx = {dd: i for i, dd in enumerate(dates)}
-    keep = {"鬼手抄底", "鬼手减仓", "鬼手买进A", "鬼手买进B", "三线超卖首现", "地量倍量"}
+    keep = {"鬼手抄底", "鬼手减仓", "鬼手买进A", "鬼手买进B", "三线超卖首现"}
     bars = rp._load_bars()
     names: dict[str, str] = {}
     try:
