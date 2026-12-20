@@ -104,7 +104,7 @@ export type Candidate = Pick<
   | 'defense'
   | 'sealed'
   | 'limit_price'
-> & { box_top_note?: string }
+> & { box_top_note?: string; fanbao_note?: string; conflict_note?: string }
 
 export function observationItems(picks: ScreenPicks | null, date: string): Candidate[] {
   const day = normalizeDate(date)
@@ -137,6 +137,8 @@ export function observationItems(picks: ScreenPicks | null, date: string): Candi
             : ' · 策略命中')
         + (s.absorb ? ` · ⭐强承接${s.absorb}(脱离开盘${s.absorb_gain}%)` : '')
         + (s.box_top_note ? ` · ${s.box_top_note}` : '')
+        + (s.fanbao_note ? ` · ${s.fanbao_note}` : '')
+        + (s.conflict_note ? ` · ${s.conflict_note}` : '')
         + (String(s.signal).includes('鬼手抄底')
           ? ' · ⭐鬼手抄底(次日开盘买T+1回测71.8%/+5.82%；小市值<2亿双段正、≥10亿验证段转负仅小仓)'
           : '')

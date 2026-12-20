@@ -104,6 +104,8 @@ export interface ScreenPicks {
     absorb?: string
     absorb_gain?: number
     box_top_note?: string
+    fanbao_note?: string
+    conflict_note?: string
   }[]
 }
 

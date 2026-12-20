@@ -8,6 +8,21 @@
 
 ---
 
+## v2.0.49（2026-12-20）尾盘标注层扩展：下跌信号/鬼手减仓/大额档透传 + 统一测试 runner（feat: tailpick/screen/tests）
+
+**触发**：整体完整性评估确认的缺口，用户点名修复（持仓跟踪闭环明确为人工流程，不做）。
+
+**改动**：
+1. **tailpick 接入 mainwave 下跌信号**（000815 教训）：compose 标注层对全部候选跑 `mainwave.analyze_stock`，下跌战法（双线死叉/生命线破位等）trigger 级 → 行内 `⚠️下跌信号…（离场警示·不宜新买）`。只标注不拦截——技术补位档本就是负期望观察档，策略命中档出现矛盾提示供人工复核。
+2. **鬼手减仓透传尾盘页**（600903 教训）：读取 tdxwatch 当日信号（日期匹配 + `days_ago==0` 双重校验，减仓仅当日有效），行内 `⚠️鬼手减仓（卖出预警·当日有效）`。
+3. **大额档标注**：tdx 鬼手抄底 `amt_tier=大`（≥10亿）→ 行内 `⚠️大额档≥10亿回测转负·仅小仓试错`（此前只在 scheduler 推送文案）；技术补位行内 band_tag 改为 `·仅观察·负期望` 显式化。
+4. **前端透传**：`screen.ts`/`signals.ts` 新增 `fanbao_note`/`conflict_note` 字段并追加进观察行 reasons；`vue-tsc` 通过。
+5. **统一测试 runner**：新增 `tests/run_all.py` 跑全部 `tests/test_*.py`（含非 `test_regression_` 命名用例）——`test_holdings_cancel_alerts.py` 带病一周的教训。
+
+**验证**：新增 `test_regression_20261220_conflict_notes.py` 14/14；`tests/run_all.py` 全量 **57 个测试文件 0 失败**（166s，含 holdings_cancel）；前端 signals.test.ts 17/17 + vue-tsc 0 错误。后端进程未运行，需重启生效。
+
+---
+
 ## v2.0.48（2026-12-20）修复：取消持仓后仍在收卖出提醒邮件（fix: main/sellwatch/scheduler/tests）
 
 **触发**：全量回归发现的既有失败 `tests/test_holdings_cancel_alerts.py`（6 失败 1 错误，在不含 v2.0.47 改动的 HEAD 上同样失败），指向真实 bug——用户取消持仓后，旧卖出信号继续推送邮件。

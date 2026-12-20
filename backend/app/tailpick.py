@@ -889,21 +889,43 @@ def compose(label: str) -> dict[str, Any] | None:
         if filled:
             tech_note = (f"\n（其中 {tech_total} 只为技术补位：{'/'.join(filled)}；"
                          "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望，仅作观察）")
-    # 「等确认不等便宜」标注（2026-12-20 对照回测 reports/zt_pullback_fanbao_confirm.py）：
-    # 回踩途中提前潜伏 T+2 验证段 −0.00%（≈白忙），等放量反包确认 46.5%/+0.24%。
-    # 技术补位票若主升浪上涨战法正处 watch（观察中）阶段（如涨停回调缩量回踩
-    # 待确认），行内明示"待反包确认"，不给买入暗示。
+    # 标注层（2026-12-20 扩展，全部只标注不拦截）：
+    # ①「等确认不等便宜」（reports/zt_pullback_fanbao_confirm.py）：技术补位票上涨
+    #   战法 watch 阶段 → "待反包确认"，不给买入暗示；
+    # ② 下跌离场信号（双线死叉/生命线破位等）trigger 级 → 行内 ⚠️（000815 教训：
+    #   下跌趋势票以技术补位出现时，页面此前无任何矛盾提示）；
+    # ③ 鬼手减仓（tdx 当日）→ 行内卖出警示透传（此前只在 tdx 推送里，尾盘页看不到）；
+    # ④ 鬼手抄底大额档（≥10亿）→ 行内"回测转负"提示（此前只在 scheduler 推送文案）。
+    from . import tdxwatch as _tw
+    try:
+        tdx_sig = _tw.latest_signals() or {}
+    except Exception:
+        tdx_sig = {}
+    tdx_today = str(tdx_sig.get("date", "")).replace("-", "") == today.replace("-", "")
+    tdx_by_code = (tdx_sig.get("signals") or {}) if tdx_today else {}
     for s in picked:
-        if s.get("pool") != "technical":
-            continue
+        notes: list[str] = []
         try:
             sigs = mainwave.analyze_stock(s["code"], {}, None)
         except Exception:
             sigs = []
-        up_watch = [x["strategy"] for x in sigs
-                    if x.get("direction") == "up" and x.get("stage") == "watch"]
-        if up_watch:
-            s["fanbao_note"] = "、".join(up_watch) + "观察中·待反包确认（未确认不买）"
+        if s.get("pool") == "technical":
+            up_watch = [x["strategy"] for x in sigs
+                        if x.get("direction") == "up" and x.get("stage") == "watch"]
+            if up_watch:
+                s["fanbao_note"] = "、".join(up_watch) + "观察中·待反包确认（未确认不买）"
+        downs = [x["strategy"] for x in sigs
+                 if x.get("direction") == "down" and x.get("stage") == "trigger"]
+        if downs:
+            notes.append("⚠️下跌信号:" + "、".join(downs) + "（离场警示·不宜新买）")
+        for h in tdx_by_code.get(s["code"]) or []:
+            sig_name = h.get("signal") or ""
+            if sig_name == "鬼手减仓" and not h.get("days_ago"):
+                notes.append("⚠️鬼手减仓（卖出预警·当日有效）")
+            elif sig_name == "鬼手抄底" and h.get("amt_tier") == "大":
+                notes.append("⚠️大额档≥10亿回测转负·仅小仓试错")
+        if notes:
+            s["conflict_note"] = "；".join(notes)
     _mark_box_top(picked, today, fetch=True)
     etf = etf_advice()
     pre = _etf_pre() if _trading() else {"buy": [], "sell": [], "near": []}
@@ -950,9 +972,12 @@ def _stock_line(s: dict[str, Any]) -> str:
         lead += f"·昨日{'%d连板' % ys if ys >= 2 else '涨停'}分歧"
     stamp = s.get("quote_time")
     when = f"{stamp[8:10]}:{stamp[10:12]}:{stamp[12:]} " if stamp else ""
-    band_tag = "" if s["pool"] == "strategy" else f"·{s.get('band', '核心')}档"
+    band_tag = ("·仅观察·负期望" if s["pool"] == "technical"
+                else (f"·{s.get('band', '核心')}档" if s.get("band") else ""))
     if s.get("fanbao_note"):
         lead += f"｜{s['fanbao_note']}"
+    if s.get("conflict_note"):
+        lead += f"｜{s['conflict_note']}"
     return (f"\n- {s['name']}({s['code']}) {when}扫描价 {s['price']}（{s['pct']:+.2f}%）"
             f"｜信号 {s['signal']}"
             + (f"·{s['days_ago']}日前" if s.get("days_ago") else "")
