@@ -104,7 +104,7 @@ export type Candidate = Pick<
   | 'defense'
   | 'sealed'
   | 'limit_price'
->
+> & { box_top_note?: string }
 
 export function observationItems(picks: ScreenPicks | null, date: string): Candidate[] {
   const day = normalizeDate(date)
@@ -115,6 +115,7 @@ export function observationItems(picks: ScreenPicks | null, date: string): Candi
     if (seen.has(s.code) || normalizeDate(s.quote_time?.slice(0, 8)) !== day) continue
     seen.add(s.code)
     const tech = s.pool === 'technical'
+    const dip = s.pool === 'dip'
     rows.push({
       code: s.code,
       name: s.name,
@@ -126,12 +127,19 @@ export function observationItems(picks: ScreenPicks | null, date: string): Candi
       volume_ratio: s.vr,
       turnover: s.turnover,
       stage: 'watch',
-      // 与尾盘邮件口径一致：策略命中（可小仓试错）与技术补位（负期望仅观察）分档展示
-      stage_label: tech ? '技术补位·仅观察' : '策略命中',
+      // 与尾盘邮件口径一致：策略命中/水下爆量为可执行档，技术补位负期望仅观察
+      stage_label: tech ? '技术补位·仅观察' : dip ? '水下爆量低吸' : '策略命中',
+      box_top_note: s.box_top_note,
       reasons: [
         (picks.label || '同日优选') + ' · ' + s.signal
-        + (tech ? ` · ${s.band || '核心'}档 · 裸档负期望，仅观察` : ' · 策略命中')
+        + (tech ? ` · ${s.band || '核心'}档 · 裸档负期望，仅观察`
+          : dip ? ' · 水下+量比≥2.5+站上分时均价 · 当日回测+3.65%/胜率73%，收盘前确认'
+            : ' · 策略命中')
         + (s.absorb ? ` · ⭐强承接${s.absorb}(脱离开盘${s.absorb_gain}%)` : '')
+        + (s.box_top_note ? ` · ${s.box_top_note}` : '')
+        + (String(s.signal).includes('鬼手抄底')
+          ? ' · ⭐鬼手抄底(次日开盘买T+1回测71.8%/+5.82%；小市值<2亿双段正、≥10亿验证段转负仅小仓)'
+          : '')
       ]
     })
   }

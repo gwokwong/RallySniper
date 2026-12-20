@@ -17,7 +17,10 @@ class IntradayAlerts(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.patch = lambda *a, **kw: stack.enter_context(patch.object(*a, **kw))
-        self.cfg = config.AppConfig(holdings=['600001'], notification=[config.NotifierConfig(enabled=True)])
+        # 关闭主动止盈通道（2026-12-19 新增）：本测试专注破位/回落原逻辑，
+        # spike 通道由 test_regression_20261219_spike_takeprofit.py 单独覆盖，避免报价桩误命中。
+        self.cfg = config.AppConfig(holdings=['600001'], sell=config.SellConfig(spike_enabled=False),
+                                    notification=[config.NotifierConfig(enabled=True)])
         self.patch(config, '_config', self.cfg)
         self.patch(sw, 'state', sw.SellState())
         self.patch(ds, 'cache', ds.TTLCache())

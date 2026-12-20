@@ -180,6 +180,9 @@ class TestR6SealRank(unittest.TestCase):
         self.patch(ds, 'limit_up_pool_detail', return_value=[
             {'code': '600160', 'name': '巨化股份', 'first_seal': '093005'}])
         self.now = datetime(2026, 12, 16, 9, 18, 30)
+        # 必须把 auctionbuy 自己的 datetime 打到工作日，否则真实周末触发「休市」使 prepare 失败
+        clock = self.patch(auctionbuy, 'datetime', wraps=datetime)
+        clock.now.return_value = self.now
         self.patch(auctionbuy.ds, 'market_regime', return_value={'bull': True, 'degraded': False})
 
     def test_prepare_annotates_seal_rank(self):

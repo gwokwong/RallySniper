@@ -132,6 +132,9 @@ def test_no_quote_warn() -> None:
     real_bc = notifier.broadcast
     notifier.broadcast = lambda ch, title, body, sig=None: (  # type: ignore[assignment]
         sent.append(title), [{"success": True}])[1]
+    from app import notifications as _ntf
+    real_ntf_add = _ntf.add
+    _ntf.add = lambda *a, **k: None  # type: ignore[assignment]
     try:
         etfwatch._intraday_alerted.clear()
         pool = [("588000", "科创50ETF"), ("159326", "电网ETF")]
@@ -143,6 +146,7 @@ def test_no_quote_warn() -> None:
         check("有行情时不告警", len(sent) == 1, str(sent))
     finally:
         notifier.broadcast = real_bc  # type: ignore[assignment]
+        _ntf.add = real_ntf_add  # type: ignore[assignment]
         etfwatch._intraday_alerted.clear()
 
 
@@ -163,6 +167,10 @@ def test_etf_intraday_alerts() -> None:
     etfwatch.load_config = lambda: test_cfg
     notifier.broadcast = lambda ch, title, body, sig=None: (  # type: ignore[assignment]
         sent.append(title), [{"success": True}])[1]
+    # 隔离站内通知：ETF 预警合并落盘 notifications.json，回归不得污染真实数据。
+    from app import notifications as _ntf
+    real_ntf_add = _ntf.add
+    _ntf.add = lambda *a, **k: None  # type: ignore[assignment]
 
     # 60 天横盘 1.0，上轨≈1.0；未持仓标的现价 1.2 → 买入预警；持仓标的现价 0.8 → 卖出预警
     dates = pd.date_range("2026-09-01", periods=60, freq="D").strftime("%Y-%m-%d")
@@ -192,6 +200,7 @@ def test_etf_intraday_alerts() -> None:
         etfwatch.spot_map = real_spot  # type: ignore[assignment]
         etfwatch._load_bars = real_bars  # type: ignore[assignment]
         etfwatch._held_codes = real_held  # type: ignore[assignment]
+        _ntf.add = real_ntf_add  # type: ignore[assignment]
         etfwatch.load_config = real_load
         etfwatch._intraday_alerted.clear()
     alerts = r.get("alerts") or []
@@ -279,7 +288,10 @@ def test_stock_sell_mail() -> None:
     real_bc = notifier.broadcast
     notifier.broadcast = lambda ch, title, body, sig=None: (  # type: ignore[assignment]
         sent.append(title), [{"success": True}])[1]
-    real_add = notifier.__dict__  # noqa: F841
+    # 隔离站内通知：run_sell_alert 会经 notifications.add 落盘真实 notifications.json，
+    # 回归不得污染真实数据（2026-12-20）。
+    real_notice_add = scheduler.notifications.add
+    scheduler.notifications.add = lambda *a, **k: None  # type: ignore[assignment]
     hold = sellwatch.state
     hold.sent_keys.clear()
     hold.sent_date = None
@@ -289,6 +301,7 @@ def test_stock_sell_mail() -> None:
         sellwatch._completed_history = real_hist  # type: ignore[assignment]
         ds.spot_quote_map = real_quote  # type: ignore[assignment]
         notifier.broadcast = real_bc  # type: ignore[assignment]
+        scheduler.notifications.add = real_notice_add  # type: ignore[assignment]
         # sent_keys 留给下一段验证「同一天不重复发」
     sigs = res.get("signals") or []
     check("卖出信号命中", len(sigs) >= 1, str(len(sigs)))
@@ -309,12 +322,14 @@ def test_stock_sell_mail() -> None:
     sent2: list[str] = []
     notifier.broadcast = lambda ch, title, body, sig=None: (  # type: ignore[assignment]
         sent2.append(title), [{"success": True}])[1]
+    scheduler.notifications.add = lambda *a, **k: None  # type: ignore[assignment]
     try:
         res2 = scheduler.run_sell_alert("intraday")
     finally:
         sellwatch._completed_history = real_hist  # type: ignore[assignment]
         ds.spot_quote_map = real_quote  # type: ignore[assignment]
         notifier.broadcast = real_bc  # type: ignore[assignment]
+        scheduler.notifications.add = real_notice_add  # type: ignore[assignment]
         # 注意：这里不能清 sent_keys——去重键就是要在两次扫描之间保留，
         # 清掉等于把「同一天只提醒一次」这条规则从测试里删了
     check("同一天重复扫描不重复发", len(sent2) == 0, str(sent2))

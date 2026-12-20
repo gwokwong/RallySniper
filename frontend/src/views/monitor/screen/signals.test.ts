@@ -17,6 +17,7 @@ import {
 } from './signals'
 import { demoHoldings, demoIntraday, demoSignals, demoSnapshot, demoSell } from './demo'
 import type { MarketStatus } from '@/api/monitor'
+import type { ScreenPicks } from '@/api/screen'
 
 const market: MarketStatus = {
   status: 'trading',
@@ -268,23 +269,34 @@ test('same-day picks stay observation-only, skip mismatched quotes and duplicate
     turnover: 5,
     quote_time: '20261211103610',
     signal: '技术补位',
-    pool: 'technical',
-    band: '核心档'
+    pool: 'technical' as const,
+    band: '核心档',
+    box_top_note: '⚠ 箱体上沿·未突破｜箱顶 11.20 元，距箱顶 1.82%'
   }
-  const strat = { ...stock, code: '600003', pool: 'strategy', signal: '买进A', quote_time: '20261211104000' }
-  const picks = {
+  const strat: ScreenPicks['stocks'][number] = {
+    ...stock, code: '600003', pool: 'strategy', signal: '买进A', quote_time: '20261211104000'
+  }
+  const dip: ScreenPicks['stocks'][number] = {
+    ...stock, code: '600004', pool: 'dip', signal: '水下爆量低吸', quote_time: '20261211104200'
+  }
+  const picks: ScreenPicks = {
     date: market.date,
     label: '明日候选',
-    stocks: [stock, stock, { ...stock, code: '600002', quote_time: '20261210143500' }, strat]
+    stocks: [stock, stock, { ...stock, code: '600002', quote_time: '20261210143500' }, strat, dip]
   }
   const rows = observationItems(picks, market.date)
-  assert.equal(rows.length, 2)
+  assert.equal(rows.length, 3)
   assert.equal(rows[0].stage, 'watch')
   // 与尾盘邮件口径一致：技术补位单独标注（负期望仅观察），策略命中独立档
   assert.equal(rows[0].stage_label, '技术补位·仅观察')
   assert.ok(rows[0].reasons[0].includes('负期望'))
+  assert.equal(rows[0].box_top_note, stock.box_top_note)
+  assert.ok(rows[0].reasons[0].includes('箱体上沿·未突破'))
   assert.equal(rows[1].stage_label, '策略命中')
   assert.equal(rows[1].change_pct, 3)
+  // 水下爆量低吸为独立可执行档（正期望口径），不与策略/补位混档
+  assert.equal(rows[2].stage_label, '水下爆量低吸')
+  assert.ok(rows[2].reasons[0].includes('胜率73%'))
   assert.deepEqual(observationItems(picks, '20261214'), [])
   assert.deepEqual(observationItems(null, market.date), [])
 })

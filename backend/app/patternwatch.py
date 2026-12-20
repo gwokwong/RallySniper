@@ -139,6 +139,29 @@ def _prepare_day(prev_day: str, names: dict[str, str] | None = None,
         state.prepared = True
 
 
+def _regime_note(trade_date: str) -> tuple[bool, str]:
+    """快车道环境闸门（P4）：点火读数低于阈值=退潮期，核心买点降级为观察。
+
+    读数缺失/异常一律放行（与 ds.ignition_premium 的 degraded 口径一致），
+    但把原因写进 note，绝不静默——静默失效是最危险的失败模式。
+    """
+    try:
+        cfg = load_config()
+        reg = cfg.market_regime
+        if not reg.ignition_enabled:
+            return True, "点火闸门配置关闭（按放行处理）"
+        ign = ds.ignition_premium(trade_date)
+        med = ign.get("median")
+        th = float(reg.ignition_threshold)
+        if ign.get("degraded") or med is None:
+            return True, "点火读数缺失（退潮判定不可用，按放行处理，谨慎）"
+        if med < th:
+            return False, f"点火读数{med:+.2f}%<阈值{th:g}（退潮期）"
+        return True, f"点火读数{med:+.2f}%≥阈值{th:g}（点火期）"
+    except Exception as e:  # noqa: BLE001
+        return True, f"点火读数异常（{str(e)[:40]}，按放行处理）"
+
+
 def poll_fast() -> dict[str, Any]:
     """候选股快车道：只盯反包候选池（几十只），45秒级轮询。
 
@@ -201,6 +224,8 @@ def poll_fast() -> dict[str, Any]:
     quotes = ds.fresh_quote_map(sorted(watch), today)
     if not quotes:
         return {"checked": True, "new": []}
+    # 环境闸门每轮只算一次（P4）：点火读数低于阈值=退潮期，核心买点降级为观察。
+    env_ok, env_note = _regime_note(today)
     new: list[dict[str, Any]] = []
     for code, q in quotes.items():
         if day_alerts >= cap:
@@ -262,7 +287,11 @@ def poll_fast() -> dict[str, Any]:
                             "vr": None,
                             "detail": "5日内有鬼手抄底信号（回测71.8%/+5.82%），今日再度放量上攻≥3%"})
                 continue
-        if code not in rev or f"{code}:rev" in alerted:
+        # P2：强承接升级去重——普通"进行中"（rev，快慢车道共用）先推过后，
+        # 后续转强成"可买窗口"（rev_strong）仍允许再推一次；强承接已推过则彻底跳过。
+        rev_key = f"{code}:rev"
+        rev_strong_key = f"{code}:rev_strong"
+        if rev_strong_key in alerted:
             continue
         price = q.get("price")
         pct = q.get("change_pct")
@@ -293,32 +322,70 @@ def poll_fast() -> dict[str, Any]:
             continue
         if wash_close is None or price < wash_close:
             continue
-        alerted.add(f"{code}:rev")
-        day_alerts += 1
-        # 分歧强承接：盘中破开盘价后收回——回测 141 笔 75.9%/+5.48%，升级为核心买入标准
-        #（2026-12-16：从标注级升级，强承接警报置顶并附执行指引）
+        # ── P1 可买进性分级：封板=难买（86.5%/+4.36% 但买不到），未封板才谈执行 ──
+        try:
+            limit_px = ds.limit_price(code, float(pre))
+            sealed = price >= limit_px * 0.999
+        except Exception:  # noqa: BLE001
+            sealed = False
+        # ── P3 动态质量分：脱离开盘幅度是核心质量因子（≥3% T+1 +5.02%/71.3%；<1% T+1 -2.42%）──
         op_ = q.get("open")
         low_ = q.get("low")
-        absorb = bool(op_ and low_ and float(low_) < float(op_) <= price)
+        absorb = bool(op_ and low_ and float(low_) < float(op_) <= price)  # 破开盘后收回=分歧强承接
+        detach = (price / float(op_) - 1) * 100 if op_ else 0.0
+        if detach >= 3.0:
+            quality = "核心（≥3%，T+1 +5.02%/胜率71.3%）"
+        elif detach >= 1.0:
+            quality = "一般（1~3%）"
+        else:
+            quality = "弱（<1%，T+1 -2.42%/T+5 -3.66%）"
+        # P0+P4：只有「未封板 + 强承接 + 脱离≥3% + 非退潮」才是可执行买点；其余一律降级为观察
+        actionable = (not sealed) and absorb and detach >= 3.0 and env_ok
+        if not actionable and rev_key in alerted:
+            continue  # 普通进行中已推过、且仍未升级 → 不刷屏；升级为可买窗口时放行
+        if actionable:
+            alerted.add(rev_strong_key)
+            pattern = "洗盘反包·强承接⭐可买窗口"
+            detail = (f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"
+                      f"（生命线={support or wash_close:.8g}，跌破即放弃）"
+                      f"；⭐未封板+破开盘收回+脱离开盘{detach:+.1f}%（{quality}）——"
+                      "现价可小仓挂单，跌破生命线立即放弃")
+        else:
+            alerted.add(rev_key)
+            pattern = "洗盘反包·进行中（仅观察）"
+            reasons = []
+            if sealed:
+                reasons.append(f"已封涨停≈{limit_px:.2f}——回测该组次日高开86.5%/+4.36%但买不到，仅看次日竞价承接")
+            if not absorb:
+                reasons.append("未出现破开盘后收回的强承接")
+            if detach < 3.0:
+                reasons.append(f"脱离开盘仅{detach:+.1f}%（{quality}）")
+            if not env_ok:
+                reasons.append(f"环境降级：{env_note}")
+            detail = (f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"
+                      f"（生命线={support or wash_close:.8g}，跌破即形态失败）"
+                      + ("；⚠️" + "；".join(reasons) if reasons else "；观察"))
+        day_alerts += 1
         new.append({"code": code, "name": str(q.get("name") or code),
-                    "pattern": ("洗盘反包·强承接⭐核心买点" if absorb else "洗盘反包·进行中"),
-                    "price": round(price, 2), "pct": round(pct, 2), "absorb": absorb,
+                    "pattern": pattern, "price": round(price, 2), "pct": round(pct, 2),
+                    "absorb": absorb, "sealed": sealed, "detach": round(detach, 2),
+                    "actionable": actionable, "quality": quality,
                     "vr": round(float(q["volume_ratio"]), 2) if q.get("volume_ratio") else None,
-                    "detail": (f"今日涨幅{pct:+.1f}%、守在洗盘日收盘{wash_close:.2f}上方"
-                               f"（生命线={support or wash_close:.8g}，跌破即形态失败）"
-                               + ("；⭐盘中破开盘后收回=分歧强承接（回测141笔75.9%/+5.48%）——"
-                                  "收回确认即可小仓介入，收盘脱离开盘价≥3%为质量确认，跌破生命线即放弃"
-                                  if absorb else ""))})
-    new.sort(key=lambda x: (not x.get("absorb"),))  # 强承接置顶
+                    "detail": detail})
+    new.sort(key=lambda x: (not x.get("actionable"), not x.get("absorb")))  # 可买窗口置顶
     if new:
         title = f"【盘中快车道】{now_hm} {len(new)} 只异动（反包/接力/连板）"
         body = ("触发时间：" + now_hm + "\n" +
                 "\n".join(f"- {x['name']}({x['code']})【{x['pattern']}】现价{x['price']} {x['pct']:+.1f}%：{x['detail']}"
                           for x in new[:15]) +
-                "\n提醒：进行中≠买入确认；确认信号以点火确认+尾盘推送为准，生命线跌破即放弃。")
+                f"\n环境：{env_note}\n"
+                "执行口径：仅【强承接⭐可买窗口】为盘中可执行买点（现价可小仓挂单、跌破生命线即放弃）；"
+                "已封板/承接弱/退潮期一律仅观察，不追板、不等尾盘再确认。")
         rows = [{"strategy": x["pattern"], "stage": "watch", "stage_label": x["pattern"],
                  "code": x["code"], "name": x["name"], "price": x.get("price"),
-                 "change_pct": x.get("pct"), "quote_time": quotes[x["code"]]["quote_time"], "reasons": [x.get("detail", "")]} for x in new]
+                 "change_pct": x.get("pct"), "quote_time": quotes[x["code"]]["quote_time"],
+                 "actionable": x.get("actionable", False),
+                 "reasons": [x.get("detail", "")]} for x in new]
         notifications.add(title, body, rows, kind="pattern")
         if cfg.notification:
             notifier.broadcast(cfg.notification, title, body, rows)

@@ -1417,6 +1417,22 @@
 .notice-row time {
   font-size: 8px;
 }
+.notice-row {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.notice-row:hover,
+.notice-row:focus-visible {
+  background: #22344a88;
+}
+.notice-row .notice-excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: #7f95ae;
+}
 .terminal-cursor {
   display: flex;
   align-items: center;

@@ -37,6 +37,41 @@ _log_lock = threading.RLock()
 _TRANSIENT = (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError, TimeoutError,
               ConnectionError, socket.timeout, OSError)
 
+# 发送节流/熔断（2026-12-20，针对 12-16 QQ SMTP 限流死亡螺旋）：
+# 连续失败达到阈值后进入冷却，冷却期内直接跳过 SMTP 尝试并降级为站内通知，
+# 避免「每 45 秒一轮 × 每封 6 次连接」把邮箱进一步限流、整段静默。
+# 成功一次即清零。阈值/冷却可由环境变量覆盖，便于测试与现场调节。
+_CIRCUIT_FAIL_THRESHOLD = int(__import__("os").environ.get("MAIL_CIRCUIT_FAILS", "3"))
+_CIRCUIT_COOLDOWN = float(__import__("os").environ.get("MAIL_CIRCUIT_COOLDOWN", "900"))
+_circuit_lock = threading.RLock()
+_circuit_state: dict[str, Any] = {"fails": 0, "open_until": 0.0}
+
+
+def circuit_open() -> bool:
+    """熔断是否处于打开（冷却）状态。"""
+    with _circuit_lock:
+        return bool(_circuit_state["open_until"] > time.time())
+
+
+def circuit_status() -> dict[str, Any]:
+    with _circuit_lock:
+        return {"fails": _circuit_state["fails"],
+                "open": _circuit_state["open_until"] > time.time(),
+                "open_until": _circuit_state["open_until"],
+                "threshold": _CIRCUIT_FAIL_THRESHOLD,
+                "cooldown": _CIRCUIT_COOLDOWN}
+
+
+def _circuit_record(ok: bool) -> None:
+    with _circuit_lock:
+        if ok:
+            _circuit_state["fails"] = 0
+            _circuit_state["open_until"] = 0.0
+            return
+        _circuit_state["fails"] += 1
+        if _circuit_state["fails"] >= _CIRCUIT_FAIL_THRESHOLD:
+            _circuit_state["open_until"] = time.time() + _CIRCUIT_COOLDOWN
+
 # 中文全角/半角分隔符统一
 _SEPS = (",", ";", "，", "；", "\n", "\r", " ")
 
@@ -260,11 +295,15 @@ def _connect(channel: NotifierConfig, mode: str, timeout: float) -> smtplib.SMTP
     return s
 
 
+def _email_signals(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # 旧版纪律卡的涨幅是持仓盈亏，仅保留正文，不能与真实行情混排。
+    return [dict(s, name=s.get("code", "")) if str(s.get("name")).strip() == "操作纪律" else s
+            for s in signals if s.get("strategy") != "操作纪律" and s.get("stage_label") != "纪律卡"]
+
+
 def _build_message(channel: NotifierConfig, title: str, content: str,
                    signals: list[dict[str, Any]], rcpts: list[str]) -> EmailMessage:
-    # 旧版纪律卡的涨幅是持仓盈亏，仅保留正文，不能与真实行情混排。
-    signals = [dict(s, name=s.get("code", "")) if str(s.get("name")).strip() == "操作纪律" else s
-               for s in signals if s.get("strategy") != "操作纪律" and s.get("stage_label") != "纪律卡"]
+    signals = _email_signals(signals)
     msg = EmailMessage()
     from_addr = (channel.smtp_user or channel.mail_from or "").strip()
     # 显示名与地址不能填反：早期版本把 mail_from（常为中文名）当地址传给
@@ -306,6 +345,9 @@ def send_to_channel(channel: NotifierConfig, title: str, content: str,
         _alert_failure(channel, title, msg)
         return False, msg
 
+    if circuit_open():
+        return _fail(f"邮件熔断中：连续 {_circuit_state['fails']} 次发送失败，"
+                     f"冷却 {int(_CIRCUIT_COOLDOWN)} 秒内跳过 SMTP（避免限流加剧；站内通知仍正常）")
     if not channel.smtp_host or not channel.mail_to:
         return _fail("邮件配置不完整（需填写 SMTP 服务器与收件人）")
     rcpts = _addr_list(channel.mail_to)
@@ -334,6 +376,7 @@ def send_to_channel(channel: NotifierConfig, title: str, content: str,
                       "to": ", ".join(rcpts), "subject": _sanitize(title, 120), "success": True,
                       "message": f"{mode} 发送成功（{len(rcpts)} 个收件人）",
                       "elapsed": round(time.time() - t0, 2)})
+                _circuit_record(True)  # 成功即清零连续失败，关闭熔断
                 return True, "邮件已发送"
             except smtplib.SMTPAuthenticationError as exc:
                 # 授权码错误：换加密方式也没用，直接返回明确指引
@@ -349,6 +392,7 @@ def send_to_channel(channel: NotifierConfig, title: str, content: str,
                     time.sleep(1.5)
                     continue
                 break  # 该加密方式失败，换下一种
+    _circuit_record(False)  # 本次渠道彻底失败，累计连续失败次数
     return _fail("所有加密方式均失败：" + " | ".join(errors[-4:]))
 
 
@@ -419,8 +463,14 @@ def verify_channel(channel: NotifierConfig) -> dict[str, Any]:
 
 
 def broadcast(channels: list[NotifierConfig], title: str, content: str,
-              signals: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """广播到所有启用的邮件渠道。失败时同时写一条站内通知（前台铃铛可见）。"""
+              signals: list[dict[str, Any]] | None = None, *,
+              notice_id: str | None = None) -> list[dict[str, Any]]:
+    """先保存站内全文，再广播邮件；投递失败不影响站内阅读。"""
+    from . import notifications
+    try:
+        notifications.archive_email(title, content, _email_signals(signals or []), notice_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[notifier] 站内邮件留存失败，继续邮件投递: {exc}")
     results: list[dict[str, Any]] = []
     for ch in channels:
         if not ch.enabled:

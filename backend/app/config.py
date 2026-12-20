@@ -196,6 +196,10 @@ class ScanConfig(BaseModel):
     tailpick_time: str = Field(default="14:35", description="尾盘优选计算推送时点(HH:MM)：14:35 开始算、14:40 前送达，赶在尾盘买入")
     tailpick_plan_time: str = Field(default="15:38", description="明日候选推送时点(HH:MM)：盘后基于收盘数据预筛次日优选，提前一天通知")
     tailpick_watch_enabled: bool = Field(default=True, description="低吸提醒开关：次日盘中候选回落进买入区间（昨收~+3%）/跌破止损即推送，每标的每日至多一次")
+    vp_weekly_avoid_enabled: bool = Field(default=True,
+                                         description="放量追高回避：尾盘三档统一剔除「量价齐升(涨幅≥2%+量比1.5~3)+周线向上」票。"
+                                                     "回测5年177万样本：量价齐升 40.4%/−0.37%、周线向上 43.0%/−0.33%、"
+                                                     "组合 38.5%/−0.63%，均弱于基线 44.0%/−0.23%，负期望不作买点")
     holdings_digest_enabled: bool = Field(default=True, description="持仓与昨日提醒汇总邮件开关：早盘11:20/尾盘14:45各一封，含持仓卖出风控摘要+昨日提醒复盘+今日已触发提醒")
     duanban_watch_enabled: bool = Field(default=True, description="断板弱转强：盘后登记昨日连板≥2断板票，次日9:27竞价高开分层提醒（回测：高开2~5 上板率33.8%/+1.23%，高开≥5 秒板档77%）；断板日尾盘买入已证伪不提醒")
     tdx_enabled: bool = Field(default=True, description="通达信指标日K预警（收盘后）：鬼手抄底（回测7-11月485次、次日开盘买胜率71.8%/均+5.82%）、"
@@ -243,6 +247,23 @@ class SellConfig(BaseModel):
     price_alert_enabled: bool = Field(default=True, description="盘中每分钟检查日跌幅与冲高回落")
     price_warn_pct: float = Field(default=3, ge=0.5, le=20, description="日跌幅或高点回落预警（%）")
     price_escalate_pct: float = Field(default=5, ge=1, le=30, description="日跌幅或高点回落升级（%）")
+    # 主动止盈（2026-12-19）：回测证实洗盘反包的利润集中在信号→次日冲高段，
+    # 之后继续持有为负期望(胜率15.2%)。新增"涨上去主动兑现"通道，与破位通道并行。
+    # 照搬 ETF etfwatch 已验证的峰值跟踪口径（锚昨收），默认开、参数保守。
+    spike_enabled: bool = Field(default=True,
+                                description="主动止盈：盘中冲高兑现提醒（持仓票峰值回撤兑现+冲高兑现区），"
+                                            "回测洗盘反包持有段−2.64%/胜率15.2%、次日冲高兑现+7.41%/91.4%，"
+                                            "故涨上去也要主动提示兑现，与破位卖出并行")
+    spike_trail_enabled: bool = Field(default=True,
+                                      description="峰值回撤兑现：盘中高点较昨收≥spike_trail_min%后自高点回落≥spike_trail_dd%即提示兑现")
+    spike_trail_min: float = Field(default=5.0, ge=1.0, le=20.0,
+                                   description="峰值回撤兑现的峰值涨幅门槛(%)：当日盘中高点较昨收涨幅达此值")
+    spike_trail_dd: float = Field(default=2.0, ge=0.5, le=10.0,
+                                  description="峰值回撤兑现的回落幅度(%)：自当日高点回落达此值")
+    spike_zone_enabled: bool = Field(default=True,
+                                     description="冲高兑现区：现价较昨收涨幅≥spike_zone_pct%即提示（急拉后回落概率大，可部分兑现）")
+    spike_zone_pct: float = Field(default=6.0, ge=2.0, le=15.0,
+                                  description="冲高兑现区涨幅门槛(%)")
     volume_surge_ratio: float = Field(default=4.5, ge=1.0, le=20,
                                       description="天量破位量比阈值（盘中用行情源量比，默认4.5）")
     ma20_buffer: float = Field(default=0.01, ge=0, le=0.1,

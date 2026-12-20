@@ -10,6 +10,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 NOTIFY_FILE = DATA_DIR / "notifications.json"
@@ -51,7 +52,7 @@ def add(title: str, body: str, signals: list[dict[str, Any]] | None = None,
     with _lock:
         items = _load()
         item = {
-            "id": f"{int(datetime.now().timestamp() * 1000)}",
+            "id": uuid4().hex,
             "time": datetime.now().isoformat(timespec="seconds"),
             "title": title,
             "body": body,
@@ -61,6 +62,32 @@ def add(title: str, body: str, signals: list[dict[str, Any]] | None = None,
         }
         items.insert(0, item)
         del items[_MAX:]
+        _persist()
+        return item
+
+
+def archive_email(title: str, body: str, signals: list[dict[str, Any]],
+                  notice_id: str | None = None) -> dict[str, Any]:
+    """保存邮件正文和表格；同次业务通知、渠道广播和短时重试共用一条。"""
+    with _lock:
+        now = datetime.now()
+        for item in _load():
+            if notice_id:
+                if item["id"] == notice_id:
+                    break
+                continue
+            if item["title"] != title:
+                continue
+            age = (now - datetime.fromisoformat(item["time"])).total_seconds()
+            if not 0 <= age <= 600:
+                continue
+            if (item.get("email_body") == body and item.get("email_signals") == signals[:30]) or (
+                "email_body" not in item and age <= 60
+            ):
+                break
+        else:
+            item = add(title, body, signals, kind="email")
+        item.update(email_body=body, email_signals=signals[:30])
         _persist()
         return item
 

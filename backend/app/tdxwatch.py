@@ -129,6 +129,52 @@ def _compute_signals(df: pd.DataFrame) -> dict[str, np.ndarray]:
     return out
 
 
+def _diliang_beiliang(df: pd.DataFrame, code: str | None = None) -> np.ndarray:
+    """地量倍量（波段买点）：严格窗口口径，与 reports/zt_pullback_four_models.py 模型3一致。
+
+    低位涨停Z（收盘<MA60）→ Z+3..Z+32 窗口的最低量日 d（且 d 量 < 窗口前高量
+    max(v[z-4..z+1])/3）→ d+1..d+5 内首个倍量阳（量≥前日2倍且收阳）为买点日。
+
+    6年全市场回测 n=1959：口径C5（次日开盘买→持有5日收盘卖）训练 55.2%/+1.87%、
+    验证 56.0%/+1.10%（基线 47.2%/0.0%）；隔夜口径≈0 → 属波段信号，建议持有约5日。
+    注意：简化口径（仅"近30日有地量+低位涨停+倍量阳"）n=5537 期望塌掉（验证 −0.92%），
+    严格窗口约束是质量所在，勿简化。事件驱动循环只扫涨停日，性能可接受（全市场≈回测38s量级）。
+    """
+    n = len(df)
+    out = np.zeros(n, dtype=bool)
+    if n < 90:
+        return out
+    c = df["close"].to_numpy(float)
+    o = df["open"].to_numpy(float)
+    v = df["volume"].to_numpy(float)
+    pct = np.concatenate([[0.0], np.diff(c) / np.where(c[:-1] > 0, c[:-1], np.nan) * 100])
+    th = 19.5 if (code or "")[:3] in ("300", "301", "688", "689") else 9.8
+    zt = np.where(np.isfinite(pct), pct >= th - 0.3, False)
+    ma60 = pd.Series(c).rolling(60, min_periods=50).mean().to_numpy()
+    yang = c > o
+    for z in np.where(zt)[0]:
+        if z < 60 or not np.isfinite(ma60[z]) or c[z] >= ma60[z]:
+            continue
+        w0, w1 = z + 3, min(z + 32, n - 1)
+        if w0 >= w1:
+            continue
+        base_hi = float(np.max(v[max(0, z - 4): min(z + 2, n)]))
+        if base_hi <= 0:
+            continue
+        wv = v[w0:w1]
+        di = int(np.argmin(wv))
+        d = w0 + di
+        if wv[di] >= base_hi / 3.0:
+            continue
+        for j in range(d + 1, min(d + 5, n - 1) + 1):
+            if j >= n or j < 60:
+                continue
+            if yang[j] and j > 0 and v[j] >= 2.0 * v[j - 1]:
+                out[j] = True
+                break
+    return out
+
+
 def scan_day(date: str) -> list[dict[str, Any]]:
     """扫描某交易日全市场的指标信号（日K收盘口径）。date=YYYY-MM-DD。"""
     global _signals_cache
@@ -161,11 +207,24 @@ def scan_day(date: str) -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001
             bad += 1
             continue  # 单只脏数据不能拖垮整轮扫描
+        try:
+            sigs["地量倍量"] = _diliang_beiliang(df, code)
+        except Exception:  # noqa: BLE001
+            pass  # 地量倍量算失败只影响该信号，不拖垮整轮
+        # 成交额档位（replay/5y 缓存 volume 为股数，×close≈元，误差±5%）：回测显示鬼手抄底大市值档
+        # 验证段(2025-07后)转负（≥10亿 40.8%/−0.70% vs <2亿 双段正），仅作文案降级提示，不硬过滤。
+        # 测试桩可能无 volume 列，缺失时降级为未知档，不抛异常。
+        if "volume" in df.columns:
+            amt_yi = round(float(df["volume"].iloc[j]) * float(df["close"].iloc[j]) / 1e8, 2)
+            amt_tier = "大" if amt_yi >= 10 else ("中" if amt_yi >= 2 else "小")
+        else:
+            amt_yi, amt_tier = None, "未知"
         for name, arr in sigs.items():
             if len(arr) > j and arr[j]:
                 out.append({"code": code, "name": nm or code, "signal": name,
                             "price": round(float(df["close"].iloc[j]), 2),
-                            "pct": round(float(df["pct_change"].iloc[j]), 2)})
+                            "pct": round(float(df["pct_change"].iloc[j]), 2),
+                            "amt_yi": amt_yi, "amt_tier": amt_tier})
     if bad:
         print(f"[tdxwatch] scan_day 跳过 {bad} 只异常K线")
     return out
@@ -201,7 +260,7 @@ def _compute_latest(dates: list[str], d: str, window: int) -> dict[str, Any]:
     start_idx = len(dates) - window
     start_date = dates[start_idx]
     d_idx = {dd: i for i, dd in enumerate(dates)}
-    keep = {"鬼手抄底", "鬼手减仓", "鬼手买进A", "鬼手买进B", "三线超卖首现"}
+    keep = {"鬼手抄底", "鬼手减仓", "鬼手买进A", "鬼手买进B", "三线超卖首现", "地量倍量"}
     bars = rp._load_bars()
     names: dict[str, str] = {}
     try:
@@ -224,6 +283,10 @@ def _compute_latest(dates: list[str], d: str, window: int) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             bad += 1
             continue  # 单只脏数据不能拖垮整轮计算
+        try:
+            sigs["地量倍量"] = _diliang_beiliang(df, code)
+        except Exception:  # noqa: BLE001
+            pass
         hits: dict[str, int] = {}
         for name, arr in sigs.items():
             if name not in keep:

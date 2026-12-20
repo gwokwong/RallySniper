@@ -93,6 +93,32 @@ class DipWatch(unittest.TestCase):
         self.quotes.return_value = {"600171": bl_quote(volume=1.)}
         self.assertEqual(dipwatch.poll()["alerts"], [])
 
+    def test_tiny_amount_rejected(self):
+        # 地量票：量比≥2.5、站上 VWAP，但预估全天成交额不足 2 亿 → 不报
+        # 10:00 frac=0.125（开盘30分钟/240），amount 需 ≥2亿*0.125=0.25亿；
+        # 给 0.15亿（volume 同步缩到 6383 手以保持 vwap≈23.5）→ 折算 1.2亿 < 2亿
+        self.quotes.return_value = {"600171": bl_quote(volume=6383., amount=0.15e8,
+                                                       volume_ratio=3.0)}
+        self.assertEqual(dipwatch.poll()["alerts"], [])
+        self.assertFalse(self.mail.called)
+
+    def test_est_amount_in_alert(self):
+        # 正常量：告警须带预估全天成交额字段（透明化流动性门槛）
+        r = dipwatch.poll()
+        self.assertEqual(len(r["alerts"]), 1)
+        self.assertIn("est_amount_yi", r["alerts"][0])
+        self.assertGreaterEqual(r["alerts"][0]["est_amount_yi"], 2.0)
+
+    def test_tailpick_path_skips_liquidity_fold(self):
+        # 尾盘复核：amount 已是全天快照额，enforce_liquidity=False 时不再按时段折算，
+        # 小额(折算不足2亿)也应通过 _check（tailpick 自有 MIN_AMOUNT 预筛）
+        # amount/volume 保持 vwap≈23.5：volume=6383手 → amount=6383*100*23.5≈1.5e7
+        q = bl_quote(volume=6383., amount=0.15e8, volume_ratio=3.0)
+        hit_strict = dipwatch._check("600171", dict(q), enforce_liquidity=True)
+        hit_tail = dipwatch._check("600171", dict(q), enforce_liquidity=False)
+        self.assertIsNone(hit_strict)   # 盘中口径：折算 1.2亿 < 2亿 → 拒绝
+        self.assertIsNotNone(hit_tail)  # 尾盘口径：不折算 → 交给 tailpick 预筛
+
     def test_fallback_vr_estimate_and_out_of_session(self):
         # 降级源无量比 → 按 amount 进度折算
         self.quotes.return_value = {"600171": bl_quote(volume_ratio=None)}

@@ -48,7 +48,7 @@
               <h4 class="text-sm font-normal leading-5.5 text-g-900" :class="{ 'font-semibold': item.raw && !item.raw.read }">
                 {{ item.title }}
               </h4>
-              <p class="mt-1 text-xs text-g-500 line-clamp-2">{{ item.raw?.body }}</p>
+              <p class="mt-1 text-xs text-g-500 line-clamp-2">{{ item.raw?.email_body ?? item.raw?.body }}</p>
               <p class="mt-1 text-xs text-g-500">{{ item.time }}</p>
             </div>
           </li>
@@ -97,21 +97,22 @@
 
       <div class="relative box-border w-full px-3.5">
         <ElButton class="w-full mt-3" @click="handleViewAll" v-ripple>
-          {{ $t('notice.viewAll') }}
+          查看全部站内信
         </ElButton>
       </div>
     </div>
 
     <div class="h-25"></div>
   </div>
+  <NoticeInbox v-model="inboxVisible" :initial-notice="selectedNotice" />
 </template>
 
 <script setup lang="ts">
   import { computed, ref, watch, onMounted, type Ref, type ComputedRef } from 'vue'
   import { useI18n } from 'vue-i18n'
-  import { useRouter } from 'vue-router'
   import { useNotificationStore } from '@/store/modules/notification'
   import type { NoticeItem as ApiNotice } from '@/api/monitor'
+  import NoticeInbox from '@/components/business/NoticeInbox.vue'
 
   defineOptions({ name: 'ArtNotification' })
 
@@ -159,8 +160,9 @@
   type NoticeType = 'email' | 'message' | 'collection' | 'user' | 'notice'
 
   const { t } = useI18n()
-  const router = useRouter()
   const noticeStore = useNotificationStore()
+  const inboxVisible = ref(false)
+  const selectedNotice = ref<ApiNotice>()
 
   const props = defineProps<{
     value: boolean
@@ -197,7 +199,7 @@
     const barList = computed<BarItem[]>(() => [
       {
         name: computed(() => t('notice.bar[0]')),
-        num: noticeStore.unread || noticeList.value.length
+        num: noticeStore.unread
       },
       {
         name: computed(() => t('notice.bar[1]')),
@@ -326,8 +328,8 @@
   // 业务逻辑处理
   const useBusinessLogic = () => {
     const handleNoticeAll = () => {
-      // 跳转到全市场机会页面查看全部信号
-      router.push({ name: 'MarketOpportunity' })
+      selectedNotice.value = undefined
+      inboxVisible.value = true
     }
 
     const handleMsgAll = () => {
@@ -345,10 +347,10 @@
     }
   }
 
-  // 点击单条通知：标记已读并跳转到全市场机会页
+  // 点击单条通知：在站内阅读全文及当时的信号明细。
   const openNotice = (item: NoticeItem) => {
-    if (item.raw && !item.raw.read) noticeStore.markRead(item.raw.id)
-    router.push({ name: 'MarketOpportunity' })
+    selectedNotice.value = item.raw
+    inboxVisible.value = true
     emit('update:value', false)
   }
 

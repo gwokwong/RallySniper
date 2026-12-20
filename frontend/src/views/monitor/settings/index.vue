@@ -590,8 +590,14 @@
             <ElFormItem label="发件人显示名（可选）">
               <ElInput v-model="mailConfig.mail_from" placeholder="默认使用发件账号" />
             </ElFormItem>
-            <ElFormItem label="收件邮箱">
-              <ElInput v-model="mailConfig.mail_to" placeholder="多个收件人用英文逗号分隔" />
+            <ElFormItem label="收件邮箱（可多个）">
+              <ElInput
+                v-model="mailConfig.mail_to"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 4 }"
+                placeholder="例如：a@qq.com,b@163.com"
+              />
+              <div class="text-xs text-gray-400 mt-1">多个邮箱用逗号隔开，例如：a@qq.com,b@163.com；支持中文逗号。</div>
             </ElFormItem>
           </ElForm>
           <ElAlert

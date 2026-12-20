@@ -13,9 +13,14 @@
    非ST非北交所、非弱杂毛：板别缩放涨幅<2% 且成交额<5亿剔除——
    回测该画像 T+1 胜率全场最差 31%），按「信号强度 + 龙头加分」排序，
    最多 4 只；
-2. 技术补位：不足 4 只时从全市场快照按「3-5%+≤50元+量比」补，
-   明确标注「技术补位·裸档负期望」，同样剔除弱杂毛；
-3. ETF 建议（并入同一封邮件，不再单独发 14:45 预确认邮件）：
+2. 水下爆量低吸池（2026-12-19 新增，解决策略命中为 0 时无正期望票）：
+   全市场快照按 dipwatch 回测规则筛「现价较昨收 -2%~+1.5% + 量比≥2.5
+   + 现价≥分时均价 VWAP」；该口径 5 年 320 万样本当日 +3.65%/胜率 73%，
+   纯水下（无量能确认）-0.41%/39% 属负期望陷阱。来源独立于 tdx，
+   确保在策略空窗日也有可执行的正期望候选；
+3. 技术补位：以上两池合计不足 TAILPICK_N 时从全市场快照按
+   「3-5%+≤50元+量比」补，明确标注「技术补位·裸档负期望」，同样剔除弱杂毛；
+4. ETF 建议（并入同一封邮件，不再单独发 14:45 预确认邮件）：
    - 资金分口径：可买入（中轨上、资金分≥60、未追高）/ 抄底（下轨区、
      资金分≥55）/ 持仓复核（跌破中轨）；
    - 预确认口径（交易时段并入）：现价≥上轨→收盘守住今晚确认买入、
@@ -67,9 +72,50 @@ TECH_BANDS: tuple[tuple[float, float, str], ...] = (
     (7.0, 9.5, "高波动"), (0.0, 2.0, "弱势"),
 )
 TAILPICK_N = 6              # 用户要更多候选自行筛选（2026-12-04 从 4 放大到 6）
+# 水下爆量低吸：复用 dipwatch 正期望口径（5年320万样本 +3.65%/胜率73%）
+DIP_SCAN_CAP = 48           # 快照初筛后送腾讯按码复核的上限（控制请求量）
+# 放量突破回避（量价口诀全市场回测，reports/volume_price_maxims.py）：
+# 收盘破前20日高点 + 量比≥2 → T+1 39.7%/−0.46%、验证段 36.7%/−1.10%，
+# 显著弱于基线 45.5%/−0.149% → 三档统一剔除，仅作回避规则不作买点。
+FAKE_BREAK_VR = 2.0
+FAKE_BREAK_LOOKBACK = 20
+# 量价齐升 + 周线向上 → 回避（reports/vp_weekly_backtest.py，5年全市场177万样本，
+# 2026-12-20）：VP 当日 40.4%/−0.37%、W 43.0%/−0.33%，均弱于基线 44.0%/−0.23%；
+# 两者叠加更差 38.5%/−0.63%（验证段 39.8%/−0.36%）。四种周线定义 + 多日价升量增
+# 口径全部复现负期望 → 不把该组合当买点，三档统一作「放量追高」回避，write note。
+VP_RISE_PCT = 2.0          # 量价齐升的当日涨幅门槛
+VP_RISE_VR_MIN = 1.5       # 量比下限（与回测一致）
+VP_RISE_VR_MAX = 3.0       # 量比上限（≥3 属天量天价另册回避）
+WEEK_LOOKBACK_MIN = 12     # 周线 MA10 所需最少周数
 
 SIGNAL_PRIORITY = {"鬼手买进A": 100, "鬼手抄底": 92, "鬼手买进B": 85}
-SIGNAL_LABEL = {"鬼手买进A": "买进A", "鬼手抄底": "抄底", "鬼手买进B": "买进B"}
+SIGNAL_LABEL = {"鬼手买进A": "买进A", "鬼手抄底": "⭐鬼手抄底", "鬼手买进B": "买进B"}
+
+
+def _board_allowed(code: str) -> bool:
+    """按 market_filter 板块开关判断个股是否允许进入尾盘三档。
+
+    2026-12-20 修复：此前 tailpick 三档只排除北交所（4/8/92 开头），
+    kcb/cyb 开关完全未生效——用户关闭创业板后 301377 仍被推送，
+    无对应交易权限导致无法操作。回归测试的极简 config 桩可能没有
+    market_filter 字段，缺省放行（与北交所以外的默认行为一致）。
+    """
+    c = str(code).zfill(6)
+    if c.startswith(("4", "8", "92")):  # 北交所恒排除（无权限/无回测样本）
+        return False
+    try:
+        mf = getattr(load_config(), "market_filter", None)
+    except Exception:  # noqa: BLE001
+        mf = None
+    if mf is None:
+        return True
+    if c.startswith(("688", "689")):
+        return bool(getattr(mf, "kcb", True))
+    if c.startswith(("300", "301")):
+        return bool(getattr(mf, "cyb", True))
+    if c.startswith(("60", "00")):
+        return bool(getattr(mf, "main_board", True))
+    return True
 
 
 def _f(v: Any) -> float | None:
@@ -381,6 +427,91 @@ def technical_candidates(exclude: set[str], limit: int = 24,
     return out[:limit]
 
 
+def underwater_candidates(exclude: set[str], limit: int = 6) -> list[dict[str, Any]]:
+    """水下爆量低吸池：策略命中不足时的正期望来源（与 tdx 信号独立）。
+
+    全市场快照初筛 -2%~+1.5% + 量比≥2.5 + 成交额≥2亿，再用腾讯按码快照
+    调用 dipwatch._check 做精确档位与分时均价承接确认；纯水下无量能确认
+    是 -0.41%/39% 的负期望陷阱，规则常量全部取自 dipwatch.RULES 单一来源。
+    """
+    from . import dipwatch
+    try:
+        df = ds.stock_spot()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[tailpick] 水下低吸池快照失败: {exc}")
+        return []
+    if df is None or df.empty:
+        return []
+    cmap = {}
+    for c in df.columns:
+        s = str(c)
+        if s in ("代码",) or s.lower() == "code":
+            cmap["code"] = c
+        elif s in ("名称",):
+            cmap["name"] = c
+        elif s in ("最新价",):
+            cmap["price"] = c
+        elif s in ("涨跌幅",):
+            cmap["pct"] = c
+        elif s in ("成交额",):
+            cmap["amount"] = c
+        elif s in ("量比",):
+            cmap["vr"] = c
+    if not {"code", "price", "pct"} <= set(cmap):
+        return []
+
+    lo = dipwatch.RULES["band_low"] * 100
+    hi = dipwatch.RULES["band_high"] * 100
+    vr_min = dipwatch.RULES["vr_min"]
+    pre: list[tuple[float, str]] = []
+    for _, row in df.iterrows():
+        code = str(row.get(cmap["code"]) or "")[-6:]
+        if not code.isdigit() or code.startswith(("4", "8", "92")) or code in exclude:
+            continue
+        name = str(row.get(cmap.get("name")) or "") if cmap.get("name") else code
+        if not _ok_name(name):
+            continue
+        price, pct = _f(row.get(cmap["price"])), _f(row.get(cmap["pct"]))
+        vr = _f(row.get(cmap["vr"])) if cmap.get("vr") else None
+        amt = _f(row.get(cmap["amount"])) if cmap.get("amount") else 0
+        if not price or pct is None or vr is None or (amt or 0) < MIN_AMOUNT:
+            continue
+        if not (lo <= pct <= hi) or vr < vr_min:
+            continue
+        pre.append((vr, code))
+    pre.sort(reverse=True)  # 量比优先，爆量是分水岭
+    codes = [c for _, c in pre[:DIP_SCAN_CAP]]
+    if not codes:
+        return []
+    quotes = ds.spot_quote_map(codes)
+    out: list[dict[str, Any]] = []
+    for code in codes:
+        q = dict(quotes.get(code) or {})
+        q["code"] = code
+        try:
+            # 尾盘快照 amount 已接近全天，不再按盘中进度折算（tailpick 自有 MIN_AMOUNT 预筛）
+            hit = dipwatch._check(code, q, enforce_liquidity=False)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tailpick] 水下低吸复核失败 {code}: {str(exc)[:60]}")
+            continue
+        if not hit:
+            continue
+        amt = _f(q.get("amount")) or 0
+        if amt < MIN_AMOUNT:
+            continue
+        out.append({
+            "code": code, "name": hit["name"], "price": hit["price"],
+            "pct": hit["gain"], "amount_yi": round(amt / 1e8, 2),
+            "vr": hit["volume_ratio"], "turnover": hit.get("turnover"),
+            "quote_time": hit.get("quote_time"),
+            "signal": "水下爆量低吸", "pool": "dip", "band": "正期望档",
+            "days_ago": 0, "sig_score": 0, "price_pen": 0.0,
+            "hot_board": False, "yzt_streak": None,
+        })
+    out.sort(key=lambda x: (x["vr"], x["amount_yi"]), reverse=True)
+    return out[:limit]
+
+
 def etf_advice() -> dict[str, list[dict[str, Any]]]:
     """ETF 尾盘建议：可买入 / 抄底 / 持仓复核。
 
@@ -489,15 +620,232 @@ def _blocked_buy_codes(trade_date: str) -> set[str]:
     return codes
 
 
+def _mark_box_top(stocks: list[dict[str, Any]], trade_date: str, fetch: bool = False) -> None:
+    """标注前20日窄箱体上沿未突破，不参与筛选或排序。"""
+    day = str(trade_date).replace("-", "")[:8]
+    for stock in stocks:
+        if stock.get("box_top_note"):
+            continue
+        price = _f(stock.get("price"))
+        if not price or not math.isfinite(price):
+            continue
+        try:
+            path = STATE_DIR / "kline_cache" / f"{stock['code']}.csv"
+            hist = ds.stock_history(stock["code"], days=40) if fetch else None
+            if hist is None and path.exists():
+                hist = pd.read_csv(path)
+            if hist is None or hist.empty:
+                continue
+            dates = hist["date"].astype(str).str[:10].str.replace("-", "", regex=False)
+            bars = hist[dates < day].sort_values("date").tail(20)
+            if len(bars) < 20:
+                continue
+            values = bars[["high", "low", "close"]].to_numpy(dtype=float)
+            if not all(math.isfinite(value) and value > 0 for value in values.flat):
+                continue
+            top, bottom = float(bars.high.max()), float(bars.low.min())
+            drift = float(bars.close.iloc[10:].mean() / bars.close.iloc[:10].mean() - 1)
+            if top / bottom - 1 > .20 or abs(drift) > .05 or not top * .97 <= price <= top:
+                continue
+            stock["box_top_note"] = (f"⚠ 箱体上沿·未突破｜箱顶 {top:.2f} 元"
+                                     f"，距箱顶 {(top / price - 1) * 100:.2f}%")
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+
+
+def _is_fake_breakout(code: str, price: Any, vr: Any, trade_date: str,
+                      hist: pd.DataFrame | None = None) -> bool:
+    """放量突破回避：现价破前20日高点 + 量比≥2 → 判为假突破，不接。
+
+    口径与 reports/volume_price_maxims.py「放量突破」一致：
+    - brk20 = 收盘价 > 前 20 日（不含当日）最高价的最大值；
+    - R = 当日量 / 前 5 日均量 ≥ 2.0（尾盘快照量比≈全天量比，现价≈收盘价）。
+    历史不足 20 根、数值异常或文件缺失一律放行（宁可漏拦不可误杀可交易票），
+    命中的票由 compose 汇总进邮件 note，不做静默过滤。
+    """
+    p, v = _f(price), _f(vr)
+    if not p or not math.isfinite(p) or v is None or v < FAKE_BREAK_VR:
+        return False
+    try:
+        if hist is None:
+            path = STATE_DIR / "kline_cache" / f"{code}.csv"
+            if not path.exists():
+                return False
+            hist = pd.read_csv(path)
+        dates = hist["date"].astype(str).str[:10].str.replace("-", "", regex=False)
+        day = str(trade_date).replace("-", "")[:8]
+        bars = hist[dates < day].sort_values("date").tail(FAKE_BREAK_LOOKBACK)
+        if len(bars) < FAKE_BREAK_LOOKBACK:
+            return False
+        highs = bars["high"].to_numpy(dtype=float)
+        if not all(math.isfinite(x) and x > 0 for x in highs):
+            return False
+        return p > float(highs.max())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _is_vp_weekly_chase(code: str, pct: Any, vr: Any, trade_date: str,
+                        hist: pd.DataFrame | None = None) -> bool:
+    """放量追高回避：量价齐升(涨幅≥2% 且 量比1.5~3) + 周线向上 → 剔除。
+
+    口径与 reports/vp_weekly_backtest.py 一致（5年177万样本，训练+验证双负）：
+    - 量价齐升当日 T+1 40.4%/−0.37%、周线向上 43.0%/−0.33%，
+      组合 38.5%/−0.63%，均弱于基线 44.0%/−0.23%；
+    - 周线向上 = 上一完成周收盘 > 周MA5 且 MA5>MA10 且 MA5 较前周上行，
+      只用已完成周：信号日所在周（可能未完成）显式剔除，无未来函数。
+    - 与「放量突破」(_is_fake_breakout)互补：后者管破20日高+量比≥2，
+      本规则管周线趋势中的持续放量拉升；两者命中任一即回避。
+    历史不足/数值异常/文件缺失一律放行（宁可漏拦不可误杀可交易票）。
+    """
+    p, v = _f(pct), _f(vr)
+    if not p or not math.isfinite(p) or p < VP_RISE_PCT:
+        return False
+    if v is None or not math.isfinite(v) or not (VP_RISE_VR_MIN <= v <= VP_RISE_VR_MAX):
+        return False
+    try:
+        if hist is None:
+            path = STATE_DIR / "kline_cache" / f"{code}.csv"
+            if not path.exists():
+                return False
+            hist = pd.read_csv(path)
+        dates = hist["date"].astype(str).str[:10]
+        day = str(trade_date).replace("-", "")[:8]
+        day_dash = f"{day[:4]}-{day[4:6]}-{day[6:8]}"
+        h = hist[dates < day_dash].sort_values("date")
+        # 按 ISO 周聚合，最后一周（可能未完成）不计入 → 只用已完成周
+        dt = pd.to_datetime(h["date"].astype(str).str[:10])
+        iso = dt.dt.isocalendar()
+        wkeys = iso.year.astype(str) + "-W" + iso.week.astype(str).str.zfill(2)
+        wclose = h.assign(_wk=wkeys.values).groupby("_wk", sort=True)["close"].last()
+        # 显式剔除信号日所在周（未完成周），只用已完成周（与回测口径一致，防未来函数）
+        cur_iso = pd.Timestamp(day_dash).isocalendar()
+        cur_wk = f"{cur_iso.year}-W{cur_iso.week:02d}"
+        if cur_wk in wclose.index:
+            wclose = wclose.drop(index=cur_wk)
+        if len(wclose) < WEEK_LOOKBACK_MIN:
+            return False
+        wc = wclose.to_numpy(dtype=float)
+        if not all(math.isfinite(x) and x > 0 for x in wc[-11:]):
+            return False
+        ma5 = float(wc[-5:].mean())
+        ma10 = float(wc[-10:].mean())
+        ma5_prev = float(wc[-6:-1].mean())
+        return bool(wc[-1] > ma5 and ma5 > ma10 and ma5 > ma5_prev)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _guishou_visibility_note(today: str, picked: list[dict[str, Any]]) -> str:
+    """鬼手抄底信号可见性：本轮扫描到几只、进池几只、其余为何没进（不静默）。
+
+    用户反馈「鬼手抄底指标要在尾盘优化里给我出现」。鬼手抄底早已是策略池
+    第二优先级信号，但邮件里简写成「抄底」难以辨认，且大量信号当日涨停/
+    创业板权限关闭被静默过滤。这里把命中与未命中原因显式写进 note。
+    """
+    from . import tdxwatch
+    try:
+        sig = tdxwatch.latest_signals()
+        if str(sig.get("date", "")).replace("-", "") not in (today.replace("-", ""),
+                                                             str(ds.effective_trading_date().get(
+                                                                 "previous_date", "")).replace("-", "")):
+            return ""
+        by_code = sig.get("signals") or {}
+        gs = {c: next((h.get("days_ago", 0) for h in hits
+                       if h.get("signal") == "鬼手抄底"), None)
+              for c, hits in by_code.items()
+              if any(h.get("signal") == "鬼手抄底" for h in hits)}
+        if not gs:
+            return ""
+        in_pool = {s["code"] for s in picked if "鬼手抄底" in str(s.get("signal", ""))}
+        same_day = sum(1 for d in gs.values() if d == 0)
+        # 未进池的逐只给原因（复用 spot 缓存，失败降级为「实时约束未达标」）
+        quotes: dict[str, dict[str, Any]] = {}
+        try:
+            quotes = ds.spot_quote_map(list(gs))
+        except Exception:  # noqa: BLE001
+            pass
+        missed: list[str] = []
+        for code, days_ago in gs.items():
+            if code in in_pool:
+                continue
+            if not _board_allowed(code):
+                why = "板块权限关闭"
+            else:
+                q = quotes.get(code) or {}
+                pct = _f(q.get("change_pct"))
+                amt = _f(q.get("amount")) or 0
+                if pct is not None and pct >= PCT_BUY_MAX:
+                    why = "涨停/涨幅超限"
+                elif pct is not None and pct < 0:
+                    why = "当日翻绿/信号分歧"
+                elif amt and amt < MIN_AMOUNT:
+                    why = "成交额不足"
+                elif days_ago and days_ago > 0:
+                    why = f"{days_ago}日前信号已衰减"
+                else:
+                    why = "实时约束未达标"
+            missed.append(f"{code}({why})")
+        parts = [f"本轮扫描到 {len(gs)} 只（当日 {same_day} 只）",
+                 f"已进入候选 {len(in_pool)} 只"]
+        if missed:
+            parts.append("未进 " + "/".join(missed[:12]) + ("…" if len(missed) > 12 else ""))
+        return ("（⭐鬼手抄底信号：" + "；".join(parts)
+                + "。回测：小市值<2亿双段正 87%/+5.7%、≥10亿验证段转负，仅小仓试错）")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[tailpick] 鬼手抄底可见性统计失败: {str(exc)[:60]}")
+        return ""
+
+
 def compose(label: str) -> dict[str, Any] | None:
     """合成推荐结果（不推送）。返回 None 表示无可发内容。"""
     today = ds.effective_trading_date()["date"]
     today = today if "-" in today else f"{today[:4]}-{today[4:6]}-{today[6:8]}"
     blocked_codes = _blocked_buy_codes(today)
     hot, yzt = hot_board_codes(), yesterday_zt_streaks()
+    # 放量突破回避 + 量价齐升周线向上回避：三档统一剔除，命中写进 note（不静默过滤）。
+    fake_hits: list[str] = []
+    fake_codes: set[str] = set()
+    chase_hits: list[str] = []
+    chase_codes: set[str] = set()
+    board_hits: list[str] = []   # 板块权限过滤（kcb/cyb/bj）
+
+    def _drop_board(s: dict[str, Any]) -> bool:
+        if not _board_allowed(s["code"]):
+            board_hits.append(f"{s.get('name') or s['code']}({s['code']})")
+            return True
+        return False
+
+    def _drop_fake(s: dict[str, Any]) -> bool:
+        if _is_fake_breakout(s["code"], s.get("price"), s.get("vr"), today):
+            fake_hits.append(f"{s.get('name') or s['code']}({s['code']})")
+            fake_codes.add(s["code"])
+            return True
+        return False
+
+    cfg = load_config()
+    # 回归测试的极简 config 桩可能没有 scan 字段；缺省开启（与真实配置一致）
+    vpw_on = bool(getattr(getattr(cfg, "scan", None), "vp_weekly_avoid_enabled", True))
+
+    def _drop_chase(s: dict[str, Any]) -> bool:
+        if vpw_on and _is_vp_weekly_chase(s["code"], s.get("pct"), s.get("vr"), today):
+            chase_hits.append(f"{s.get('name') or s['code']}({s['code']})")
+            chase_codes.add(s["code"])
+            return True
+        return False
+
     strat = [s for s in strategy_candidates(hot=hot, yzt=yzt)
-             if str(s.get("code", "")).zfill(6) not in blocked_codes]
+             if str(s.get("code", "")).zfill(6) not in blocked_codes
+             and not _drop_board(s) and not _drop_fake(s) and not _drop_chase(s)]
     picked = strat[:TAILPICK_N]
+    # 水下爆量低吸：独立于 tdx 的正期望来源，策略空窗日也能给出可执行票。
+    dip_list: list[dict[str, Any]] = []
+    if len(picked) < TAILPICK_N:
+        dip_list = underwater_candidates(
+            exclude=blocked_codes | fake_codes | chase_codes | {x["code"] for x in picked},
+            limit=TAILPICK_N - len(picked))
+        dip_list = [s for s in dip_list if not _drop_board(s) and not _drop_fake(s) and not _drop_chase(s)]
+        picked += dip_list
     tech_note = ""
     if len(picked) < TAILPICK_N:
         # 阶梯补位：先 3-5% 核心档，不足再逐档放宽（期望更差），全部仅作观察。
@@ -509,8 +857,8 @@ def compose(label: str) -> dict[str, Any] | None:
             if need <= 0:
                 break
             tech = technical_candidates(
-                exclude=blocked_codes | {x["code"] for x in picked}, hot=hot, yzt=yzt,
-                bands=((lo, hi, band),), limit=max(need, 24))
+                exclude=blocked_codes | fake_codes | chase_codes | {x["code"] for x in picked},
+                hot=hot, yzt=yzt, bands=((lo, hi, band),), limit=max(need, 24))
             # 全市场榜只做初筛，发信前按带时间的行情复核档位与成交额。
             quotes = ds.fresh_quote_map([x["code"] for x in tech], today)
             added = []
@@ -525,8 +873,12 @@ def compose(label: str) -> dict[str, Any] | None:
                     continue
                 if market_scan.afternoon_unaccepted_breakout(x["code"], q):
                     continue
-                added.append({**x, "price": q["price"], "pct": q["change_pct"], "amount_yi": amount_yi,
-                              "vr": q.get("volume_ratio"), "turnover": q.get("turnover"), "quote_time": q["quote_time"]})
+                cand = {**x, "price": q["price"], "pct": q["change_pct"], "amount_yi": amount_yi,
+                        "vr": q.get("volume_ratio"), "turnover": q.get("turnover"),
+                        "quote_time": q["quote_time"]}
+                if _drop_board(cand) or _drop_fake(cand) or _drop_chase(cand):
+                    continue
+                added.append(cand)
                 if len(added) == need:
                     break
             if not added:
@@ -537,6 +889,7 @@ def compose(label: str) -> dict[str, Any] | None:
         if filled:
             tech_note = (f"\n（其中 {tech_total} 只为技术补位：{'/'.join(filled)}；"
                          "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望，仅作观察）")
+    _mark_box_top(picked, today, fetch=True)
     etf = etf_advice()
     pre = _etf_pre() if _trading() else {"buy": [], "sell": [], "near": []}
     # 修复：无个股候选但 ETF 有建议时也要发——原来直接 return None 会把
@@ -547,15 +900,32 @@ def compose(label: str) -> dict[str, Any] | None:
         if not has_etf:
             return None
         tech_note = ""
+    fake_note = (f"\n（放量突破回避：剔除 {len(fake_hits)} 只——{'/'.join(fake_hits)}；"
+                 "回测 T+1 39.7%/−0.46%、验证段 36.7%/−1.10%，弱于基线 45.5%/−0.149%）"
+                 ) if fake_hits else ""
+    chase_note = (f"\n（量价齐升+周线向上回避：剔除 {len(chase_hits)} 只——{'/'.join(chase_hits)}；"
+                  "5年177万样本回测，量价齐升 40.4%/−0.37%、周线向上 43.0%/−0.33%、"
+                  "组合 38.5%/−0.63%，均弱于基线 44.0%/−0.23%——放量追高为负期望，不作买点）"
+                  ) if chase_hits else ""
+    board_note = (f"\n（板块权限过滤：剔除 {len(board_hits)} 只——{'/'.join(board_hits)}；"
+                  "按配置 market_filter 的 kcb/cyb/bj 开关，无交易权限的板块不推送）"
+                  ) if board_hits else ""
+    guishou_note = _guishou_visibility_note(today, picked)
     return {"date": today, "label": label, "stocks": picked,
-            "n_strat": len([s for s in picked if s["pool"] == "strategy"]),
-            "n_tech": len([s for s in picked if s["pool"] != "strategy"]),
-            "tech_note": tech_note, "etf": etf, "etf_pre": pre}
+            "n_strat": len([s for s in picked if s.get("pool") == "strategy"]),
+            "n_dip": len(dip_list),
+            "n_tech": len([s for s in picked if s.get("pool") == "technical"]),
+            "tech_note": tech_note, "fake_note": fake_note,
+            "chase_note": chase_note, "board_note": board_note,
+            "guishou_note": guishou_note,
+            "etf": etf, "etf_pre": pre}
 
 
 def _stock_line(s: dict[str, Any]) -> str:
     """单只候选行（策略命中与技术补位共用）。"""
     lead = ""
+    if s.get("box_top_note"):
+        lead += f"｜{s['box_top_note']}"
     if s.get("absorb"):
         lead += f"·⭐强承接{s['absorb']}(脱离开盘{s['absorb_gain']}%)"
     if s.get("hot_board"):
@@ -623,23 +993,39 @@ def push(label: str = "尾盘") -> dict[str, Any]:
     near_lines = [f"- {n}({c}) {p:.3f}｜中轨{m:.3f}/上轨{u:.3f}（±0.5% 临界，收盘定方向）"
                   for c, n, p, m, u in pre_near.values()]
 
-    title = (f"【{label}优选 {r['date']}】个股 策略{r.get('n_strat', len(stocks))}"
-             f"+补位{r.get('n_tech', 0)} 只 / "
+    title = (f"【{label}优选 {r['date']}】个股 策略{r.get('n_strat', 0)}"
+             f"+低吸{r.get('n_dip', 0)}+补位{r.get('n_tech', 0)} 只 / "
              f"ETF 买 {len(buy_lines)} 抄底 {len(dip_lines)} "
              f"复核 {len(rev_lines)} 临界 {len(near_lines)}")
     body = ""
     if stocks:
         strat_list = [s for s in stocks if s["pool"] == "strategy"]
-        tech_list = [s for s in stocks if s["pool"] != "strategy"]
+        dip_picks = [s for s in stocks if s["pool"] == "dip"]
+        tech_list = [s for s in stocks if s["pool"] == "technical"]
         body += f"\n【个股·策略命中 {len(strat_list)} 只】正期望来源，可小仓试错"
         for s in strat_list:
             body += _stock_line(s)
+        if dip_picks:
+            body += (f"\n\n【个股·水下爆量低吸 {len(dip_picks)} 只（可执行，收盘前确认）】"
+                     "回测口径：-2%~+1.5% + 量比≥2.5 + 站上分时均价，"
+                     "5年320万样本当日 +3.65%/胜率73%；纯水下无量能为负期望陷阱")
+            for s in dip_picks:
+                body += _stock_line(s)
         if tech_list:
             body += (f"\n\n【个股·技术补位 {len(tech_list)} 只（仅观察，非买入建议）】"
                      "裸涨幅档回测 T+1 中位 -0.09%~-0.39%，负期望")
             for s in tech_list:
                 body += _stock_line(s)
-        body += "\n\n回测警示：裸涨幅档尾盘买入为负期望，以策略命中为主；信号收盘确认、次日执行。"
+        body += ("\n\n回测警示：裸涨幅档尾盘买入为负期望，以策略命中/水下爆量为主；"
+                 "水下票必须当日收盘前确认（涨停后追次日 T+5 -1.03%），技术补位仅观察。")
+    if r.get("fake_note"):
+        body += "\n\n【放量突破回避】" + r["fake_note"].strip()
+    if r.get("chase_note"):
+        body += "\n\n【放量追高回避】" + r["chase_note"].strip()
+    if r.get("board_note"):
+        body += "\n\n【板块权限过滤】" + r["board_note"].strip()
+    if r.get("guishou_note"):
+        body += "\n\n" + r["guishou_note"].strip()
 
     if buy_lines:
         body += "\n\n【ETF·可买入】" + "".join(f"\n{l}" for l in buy_lines)
@@ -673,7 +1059,10 @@ def push(label: str = "尾盘") -> dict[str, Any]:
     try:
         import os
         out = {"date": r["date"], "label": label, "stocks": stocks, "etf": etf,
-               "etf_pre": pre,
+               "etf_pre": pre, "fake_note": r.get("fake_note", ""),
+               "chase_note": r.get("chase_note", ""),
+               "board_note": r.get("board_note", ""),
+               "guishou_note": r.get("guishou_note", ""),
                "pushed_at": datetime.now().isoformat(timespec="seconds")}
         tmp = STATE_DIR / f"tailpick_{r['date']}.json.tmp"
         tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -706,6 +1095,7 @@ def latest(date: str | None = None) -> dict[str, Any] | None:
         sell_codes = _blocked_buy_codes(result.get("date") or date)
         result["stocks"] = [s for s in result.get("stocks", [])
                             if str(s.get("code", "")).zfill(6) not in sell_codes]
+        _mark_box_top(result["stocks"], result.get("date") or date)
         return result
     except Exception:  # noqa: BLE001
         return None
@@ -731,8 +1121,8 @@ def build_buy_watch(stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     区间口径：昨日候选收盘确认后，次日平开~高开 3% 以内的回踩都算低吸区
     （高开 >3% 说明情绪过热，不追、等更深回踩或放弃）；止损取信号日最低价
-    ——收盘跌破即信号证伪。仅策略命中票（pool=strategy）参与，技术补位票
-    本身负期望不设低吸。
+    ——收盘跌破即信号证伪。仅策略命中票（pool=strategy）参与；水下爆量票
+    必须当日盘中埋伏（次日追高为负期望），技术补位票本身负期望均不设低吸。
     """
     items: list[dict[str, Any]] = []
     sig_day = ds.effective_trading_date()["date"]   # 候选生成日（=信号日）
@@ -851,6 +1241,15 @@ def _watch_check() -> dict[str, Any]:
         if live <= it["stop"] or (low and low > 0 and low <= it["stop"]):
             it["invalid"] = True
         kind = "stop" if it.get("invalid") else "in"
+        # 主动止盈提示（2026-12-19）：候选票冲出低吸区上沿且较昨收涨幅达标时，
+        # 不再静默跳过——提示"已冲高、勿追高"。参数复用 sell.spike（两处共用一套阈值）。
+        # zone_lo=信号日收盘=昨收，涨幅用它作锚；stop 破位优先级最高，不覆盖。
+        gap_pct = (live / it["zone_lo"] - 1) * 100 if it["zone_lo"] > 0 else 0.0
+        spike_on = bool(getattr(cfg.sell, "spike_enabled", False)
+                        and getattr(cfg.sell, "spike_zone_enabled", True))
+        spike_pct = float(getattr(cfg.sell, "spike_zone_pct", 6.0))
+        if kind != "stop" and spike_on and live > it["zone_hi"] and gap_pct >= spike_pct:
+            kind = "spike"
         if kind == "in" and not it["zone_lo"] <= live <= it["zone_hi"]:
             continue
         if kind not in events:
@@ -859,6 +1258,12 @@ def _watch_check() -> dict[str, Any]:
                            "price": live, "zone": f"{it['zone_lo']}~{it['zone_hi']}",
                            "stop": it["stop"],
                            "note": f"日内已触及止损 {it['stop']}，候选失效；回升不重新激活，等待新信号"}
+            elif kind == "spike":
+                alert = {"code": it["code"], "name": name, "kind": "冲高·勿追高",
+                           "price": live, "zone": f"{it['zone_lo']}~{it['zone_hi']}",
+                           "stop": it["stop"],
+                           "note": f"现价较昨收 +{gap_pct:.1f}%（≥{spike_pct:g}%）已冲出低吸区上沿；"
+                                   "追高为负期望，不追。若已按快车道买入，可参照冲高兑现口径分批止盈"}
             else:
                 alert = {"code": it["code"], "name": name, "kind": "低吸机会",
                            "price": live, "zone": f"{it['zone_lo']}~{it['zone_hi']}",

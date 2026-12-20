@@ -188,7 +188,7 @@ finally:
 
 check("push 成功", rr.get("success") is True, str(rr)[:200])
 title, body = pushed[0]
-check("标题含四段计数", "个股 策略0+补位0 只" in title and "临界 1" in title, title)
+check("标题含四段计数", "个股 策略0+低吸0+补位0 只" in title and "临界 1" in title, title)
 check("正文无空个股段", "【个股优选" not in body)
 check("预确认独有买入候选入正文", "510005" in body and "收盘守住→今晚确认买入" in body)
 check("预确认独有卖出复核入正文", "510006" in body and "收盘不收回→今晚确认卖出" in body)

@@ -77,7 +77,8 @@ class ScreenBreadthTest(unittest.TestCase):
         self.assertEqual(main.market_signals()['data']['snapshot']['outcome'], 'failed')
         tailpick.push()
         self.assertIn('暂无有效扫描', self.mail.call_args.args[2])
-        self.assertNotIn('试错', self.mail.call_args.args[2])
+        # 只校验不出现档位词「试错档」；策略命中段的固定文案「可小仓试错」属正常表述
+        self.assertNotIn('试错档', self.mail.call_args.args[2])
 
     def test_full_market_mail_has_no_fixed_probe_message(self):
         result = {'success': True, 'signals': [{'code': '600001', 'stage': 'watch'}],

@@ -206,16 +206,38 @@ def _tdx_job() -> None:
         holdings = set(h for h in cfg2.holdings if len(h) == 6 and h.isdigit())
         rows, lines = [], []
         dips = [x for x in items if x["signal"] == "鬼手抄底"]
+        dlbl = [x for x in items if x["signal"] == "地量倍量"]
         jians = [x for x in items if x["signal"] == "鬼手减仓"]
-        others = [x for x in items if x["signal"] not in ("鬼手抄底", "鬼手减仓")]
+        others = [x for x in items if x["signal"] not in ("鬼手抄底", "鬼手减仓", "地量倍量")]
         if dips:
             lines.append(f"【⭐鬼手抄底·买进信号】{len(dips)} 只（回测7-11月485次：次日开盘买胜率71.8%/均+5.82%）")
             for x in dips[:15]:
                 star = "★持仓触发 " if x["code"] in holdings else ""
-                lines.append(f"- {star}{x['name']}({x['code']}) 收盘价{x['price']} {x['pct']:+.1f}%")
+                # 大市值档降级提示：5年回测该档验证段(2025-07后)转负，只提示不硬过滤
+                cap_note = (f" ⚠️大市值({x.get('amt_yi', '--')}亿)验证段转负、仅小仓试错"
+                            if x.get("amt_tier") == "大" else "")
+                lines.append(f"- {star}{x['name']}({x['code']}) 收盘价{x['price']} {x['pct']:+.1f}%{cap_note}")
                 rows.append({"strategy": "鬼手抄底", "stage": "trigger", "stage_label": "⭐买进信号(回测72%胜率)",
                              "code": x["code"], "name": x["name"], "price": x["price"],
-                             "change_pct": x["pct"], "reasons": ["深跌放量单日大涨8%+，仍处长期均线下方——超跌反弹结构"]})
+                             "change_pct": x["pct"],
+                             "reasons": ["深跌放量单日大涨8%+，仍处长期均线下方——超跌反弹结构"] +
+                                        ([cap_note.strip()] if cap_note else [])})
+        if dlbl:
+            lines.append(f"【🌊地量倍量·波段买点】{len(dlbl)} 只（6年回测1959次：次日开盘买持有5日 "
+                         "胜率55~56%/均+1.1~1.9% 双段正；隔夜≈0——建议波段持有约5日而非次日就卖）")
+            for x in dlbl[:15]:
+                star = "★持仓触发 " if x["code"] in holdings else ""
+                # 大额档（估算成交额≥10亿）回测转负（41~44%/-0.3~-0.7%），只提示不硬过滤
+                cap_note = (f" ⚠️大额档({x.get('amt_yi', '--')}亿)回测转负、仅小仓试错"
+                            if x.get("amt_tier") == "大" else "")
+                lines.append(f"- {star}{x['name']}({x['code']}) 收盘价{x['price']} {x['pct']:+.1f}%{cap_note}")
+                rows.append({"strategy": "地量倍量", "stage": "trigger",
+                             "stage_label": "🌊波段买点(持5日·双段正)",
+                             "code": x["code"], "name": x["name"], "price": x["price"],
+                             "change_pct": x["pct"],
+                             "reasons": ["低位涨停后缩量洗盘至地量(<前高量1/3)，倍量阳线启动——地量倍量波段结构；"
+                                         "建议持有约5日而非隔夜"] +
+                                        ([cap_note.strip()] if cap_note else [])})
         if jians:
             hi = [x for x in jians if x["code"] in holdings]
             lines.append(f"【⚠️鬼手减仓·卖出预警】{len(jians)} 只触发（信号后5日平均 -2.50%）"
@@ -233,7 +255,7 @@ def _tdx_job() -> None:
                 lines.append(f"- {x['name']}({x['code']}) {x['signal']} 收盘价{x['price']}")
         for row in rows:
             row["date"] = r["date"]
-        title = f"【盘尾指标预警】鬼手抄底 {len(dips)} 只 / 减仓预警 {len(jians)} 只"
+        title = f"【盘尾指标预警】鬼手抄底 {len(dips)} / 地量倍量 {len(dlbl)} / 减仓预警 {len(jians)}"
         body = "\n".join(lines)
         # 信号验证闭环：抄底(trigger)落盘，减仓(watch)由 record_batch 过滤
         try:
@@ -1076,7 +1098,8 @@ def run_market_push(push_time: str | None = None, source: str = "系统定时") 
                             + f"：{'；'.join(s.get('reasons', []))}")
         if ds.cache.is_degraded("fund_flow_map"):
             content += "\n（资金流数据源降级中，净流入可能显示为 --）"
-        results = notifier.broadcast(cfg.notification, title, content, signals)
+        results = notifier.broadcast(cfg.notification, title, content, signals,
+                                     notice_id=notice["id"] if notice else None)
         pushed = sum(1 for r in results if r["success"])
 
     return {
@@ -1123,7 +1146,8 @@ def run_yesterday_push(push_time: str, source: str = "系统定时") -> dict[str
     pushed = 0
     if cfg.notification:
         content = f"推送时点：{push_time}\n{body}"
-        results = notifier.broadcast(cfg.notification, f"[{push_time}] {title}", content, mail_rows)
+        results = notifier.broadcast(cfg.notification, f"[{push_time}] {title}", content, mail_rows,
+                                     notice_id=notices["id"])
         pushed = sum(1 for r in results if r["success"])
     return {**result, "notice_id": notices["id"], "pushed_channels": pushed, "push_time": push_time}
 

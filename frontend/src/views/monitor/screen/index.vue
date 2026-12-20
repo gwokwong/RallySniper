@@ -38,6 +38,7 @@
     type TdxSnapshot
   } from '@/api/screen'
   import { fetchAppVersion } from '@/api/app'
+  import NoticeInbox from '@/components/business/NoticeInbox.vue'
   import type {
     IntradayWzqStatus,
     MarketSignal,
@@ -122,6 +123,12 @@
   const strategies = ref<string[]>([])
   const mode = ref('')
   const notices = ref<NoticeItem[]>([])
+  const inboxVisible = ref(false)
+  const selectedNotice = ref<NoticeItem>()
+  function openInbox(notice?: NoticeItem) {
+    selectedNotice.value = notice
+    inboxVisible.value = true
+  }
   const selectedKey = ref('')
   const selectedFilter = ref('all')
   const search = ref('')
@@ -310,14 +317,16 @@
       (selectedFilter.value === 'all' || s.stage === selectedFilter.value) &&
       (s.name + s.code + s.strategy).includes(search.value.trim())
     const strat = observations.value.filter((s) => s.stage_label === '策略命中')
-    const tech = observations.value.filter((s) => s.stage_label !== '策略命中')
+    const dip = observations.value.filter((s) => s.stage_label === '水下爆量低吸')
+    const tech = observations.value.filter((s) => s.stage_label === '技术补位·仅观察')
     return [
       { label: '主策略', rows: marketSignals.value.filter(match) },
       { label: (picks.value?.label || '同日优选') + ' · 策略命中（可小仓试错）', rows: strat.filter(match) },
+      { label: (picks.value?.label || '同日优选') + ' · 水下爆量低吸（正期望·当日执行）', rows: dip.filter(match) },
       { label: (picks.value?.label || '同日优选') + ' · 技术补位（负期望·仅观察）', rows: tech.filter(match) }
     ].filter((group) => group.rows.length)
   })
-  const filteredSignals = computed(() => candidateGroups.value.flatMap((group) => group.rows))
+  const filteredSignals = computed(() => candidateGroups.value.flatMap<Candidate>((group) => group.rows))
   const signalKey = (s: Candidate) => `${s.code}-${s.strategy}`
   const selected = computed(
     () =>
@@ -1067,7 +1076,7 @@
                 >主策略 {{ complete ? marketSignals.length : '—' }} · 优选
                 {{ failures.includes('同日优选') && !demo
                   ? '—'
-                  : `策略${observations.filter((s) => s.stage_label === '策略命中').length}+补位${observations.filter((s) => s.stage_label !== '策略命中').length}` }}</em
+                  : `策略${observations.filter((s) => s.stage_label === '策略命中').length}+低吸${observations.filter((s) => s.stage_label === '水下爆量低吸').length}+补位${observations.filter((s) => s.stage_label === '技术补位·仅观察').length}` }}</em
               ></h2
             ><span v-if="!demo && scanInterval">{{
               autoRefresh ? '盘中每 ' + intervalLabel + ' 扫描' : '自动扫描暂停'
@@ -1119,7 +1128,8 @@
                       {{ quoteTime(signal.quote_time) || normalizeDate(signal.date) }}</small
                     ></td
                   ><td
-                    ><span class="strategy-tag">{{ signal.strategy }}</span></td
+                    ><span class="strategy-tag">{{ signal.strategy }}</span>
+                    <small v-if="'box_top_note' in signal && signal.box_top_note" class="rose-text">{{ signal.box_top_note }}</small></td
                   ><td class="numeric"
                     >{{ fmt(signal.price) }}
                     <small v-if="signal.defense">防守 {{ fmtDefense(signal.defense) }}</small>
@@ -1287,7 +1297,8 @@
 
         <section class="terminal-panel event-panel">
           <div class="panel-heading"
-            ><h2><i></i>运行事件流</h2><span>EVENT LOG</span></div
+            ><h2><i></i>运行事件与站内信</h2>
+            <button class="text-button" :disabled="demo" @click="openInbox()">全部站内信 <Right /></button></div
           >
           <div class="event-list"
             ><template v-if="demo"
@@ -1308,12 +1319,14 @@
               ><div v-for="event in eventLog.slice(0, 4)" :key="event.id" class="event-row"
                 ><time>{{ event.time }}</time
                 ><span :class="`${event.tone}-text`">SYSTEM</span><p>{{ event.message }}</p></div
-              ><div
+              ><button
                 v-for="notice in notices.slice(0, 3)"
                 :key="notice.id"
                 class="event-row notice-row"
+                @click="openInbox(notice)"
                 ><time>{{ normalizeDate(notice.time) }} {{ timeOnly(notice.time) }}</time
-                ><span class="violet-text">NOTICE</span><p>{{ notice.title }}</p></div
+                ><span class="violet-text">阅读全文</span>
+                <div><p>{{ notice.title }}</p><p class="notice-excerpt">{{ notice.email_body ?? notice.body }}</p></div></button
               ></template
             ><span class="terminal-cursor">› <i></i></span
           ></div>
@@ -1444,6 +1457,11 @@
         }}<em>信号仅供盯盘参考 · 不自动下单</em></span
       ><span class="screen-version">{{ versionLabel }}</span></footer
     >
+    <NoticeInbox
+      v-model="inboxVisible"
+      :initial-notice="selectedNotice"
+      :append-to="root"
+    />
   </div>
 </template>
 

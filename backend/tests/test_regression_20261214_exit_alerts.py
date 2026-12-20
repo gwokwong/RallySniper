@@ -57,7 +57,10 @@ class ExitAlerts(unittest.TestCase):
             self.assertIn('要跑', part.get_content())
         scheduler.run_sell_alert('intraday')
         self.mail.assert_called_once()
-        ds.find_function.assert_not_called()
+        # 涨停池查询（尾盘拉涨停/封单薄弱通道，v2.0.28+）允许调用；
+        # 核心语义是下跌趋势涨停只用已完成日线，不因实时涨停池而改变判定。
+        calls = [c.args[0] if c.args else "" for c in ds.find_function.call_args_list]
+        self.assertTrue(all(name == "stock_zt_pool_em" for name in calls), str(calls))
 
     def test_confirm_alert_delivers_all_rules_through_smtp_without_network(self):
         self.cfg.sell.notify_times = 2

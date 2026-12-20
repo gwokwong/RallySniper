@@ -301,7 +301,10 @@ class TestIntradayWzq(unittest.TestCase):
             wz.send_batch([push], "2026-12-11")
             self.assertIn("未送达", item["delivery_error"])
             restored = json.loads(json.dumps(item))
-            again = wz._build_push(restored, "")  # 有投递错误 → 允许重建以重试
+            again = wz._build_push(restored, "")  # 退避窗口内不重建，避免限流死亡螺旋
+            self.assertIsNone(again)
+            Clock.current = Clock.current + timedelta(seconds=wz.MAIL_RETRY_BACKOFF + 1)
+            again = wz._build_push(restored, "")  # 到点后允许重建重试
             self.assertIsNotNone(again)
             self.assertTrue(again["repeat"])
             wz.send_batch([again], "2026-12-11")

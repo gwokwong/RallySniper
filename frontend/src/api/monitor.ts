@@ -135,6 +135,8 @@ export interface NoticeItem {
   kind: string
   read: boolean
   signals: MarketSignal[]
+  email_body?: string
+  email_signals?: MarketSignal[]
 }
 
 export interface WatchlistSignal {

@@ -88,6 +88,7 @@ export interface ScreenPicks {
   date: string | null
   label?: string
   n_strat?: number
+  n_dip?: number
   n_tech?: number
   stocks: {
     code: string
@@ -98,10 +99,11 @@ export interface ScreenPicks {
     vr: number | null
     turnover: number | null
     quote_time?: string
-    pool?: 'strategy' | 'technical'
+    pool?: 'strategy' | 'dip' | 'technical'
     band?: string
     absorb?: string
     absorb_gain?: number
+    box_top_note?: string
   }[]
 }
 

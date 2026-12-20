@@ -34,6 +34,9 @@ class SellState:
         # 确认冷却：{code: (峰值价, 类型)}。同一波下跌确认过一次后，只要股价未收复峰值
         # （上涨超 cooldown_reset_pct 视为创新高、开启新一波），后续急跌只盘中预警，不再尾盘确认。
         self.confirm_peak: dict[str, tuple[float, str]] = {}
+        # 主动止盈：盘中峰值 {code: (交易日YYYYMMDD, 当日最高价)}。
+        # 照搬 ETF 口径，按交易日重置（quote_time 日期变化即清旧峰值）。
+        self.spike_peak: dict[str, tuple[str, float]] = {}
         self._lock = threading.RLock()
 
     def snapshot(self) -> dict[str, Any]:
@@ -669,6 +672,80 @@ def _price_alerts(code: str, name: str, q: dict, rules: SellConfig, cost: float 
     return alerts
 
 
+def _spike_alerts(code: str, name: str, q: dict[str, Any], rules: dict[str, Any],
+                  cost: float | None, today: str) -> list[dict[str, Any]]:
+    """主动止盈（盘中冲高兑现）：涨上去时主动提示兑现，与破位卖出通道并行。
+
+    回测依据（洗盘反包强承接 151 笔）：只持到次日收盘卖 +7.41%/胜率91.4%，
+    继续持有段 −2.64%/胜率15.2%——利润集中在冲高段，故涨上去也要主动兑现，
+    不能只靠"跌破才卖"的破位通道。
+
+    口径照搬 ETF etfwatch 已验证逻辑：锚昨收、盘中高点记峰值、按交易日重置。
+    两条通道互斥（避免同一轮刷两条）：
+    - 冲高回落·兑现：峰值较昨收≥spike_trail_min% 且自峰值回落≥spike_trail_dd%
+    - 冲高兑现区：现价较昨收≥spike_zone_pct%（急拉后回落概率大）
+    """
+    if not rules.get("spike_enabled", False):
+        return []
+    pre = _f(q.get("pre_close"))
+    live = _f(q.get("price"))
+    high = _f(q.get("high"))
+    if not (pre and pre > 0 and live and live > 0):
+        return []
+    peak_now = max(live, high) if high and high > 0 else live
+    stamp = str(q.get("quote_time") or "")
+    day_key = stamp[:8] if len(stamp) >= 8 else today
+    with state._lock:
+        prev = state.spike_peak.get(code)
+        if not prev or prev[0] != day_key:
+            state.spike_peak[code] = (day_key, peak_now)
+        elif peak_now > prev[1]:
+            state.spike_peak[code] = (day_key, peak_now)
+        else:
+            peak_now = prev[1]  # 沿用当日已记录峰值
+
+    peak_pct = (peak_now / pre - 1) * 100
+    live_pct = (live / pre - 1) * 100
+    dd = (peak_now - live) / peak_now * 100 if peak_now > 0 else 0.0
+
+    # 触板回落保护（2026-12-16 涨停保护，同 _price_alerts）：日内触及涨停后炸板回落、
+    # 但仍红盘，是主升浪常态（冲板→震荡→回封），不应被兑现通道当风险提示把用户吓出局。
+    # 此时交给「触板回落观察」通道，spike 主动止盈让路；翻绿后 spike 正常触发。
+    try:
+        limit_px = ds.limit_price(code, pre)
+    except Exception:  # noqa: BLE001
+        limit_px = None
+    if limit_px and high and high >= limit_px * 0.999 and live >= pre:
+        return []
+    pnl = f"，浮盈{(live - cost) / cost * 100:+.1f}%" if cost and cost > 0 else ""
+    common = {
+        "code": code, "name": name, "price": round(live, 2),
+        "change_pct": round(float(q.get("change_pct") or 0), 2),
+        "volume_ratio": _f(q.get("volume_ratio")), "quote_time": q.get("quote_time"),
+        "date": f"{day_key[:4]}-{day_key[4:6]}-{day_key[6:8]}" if len(day_key) == 8 else today,
+        "time": f"{stamp[8:10]}:{stamp[10:12]}" if len(stamp) >= 12 else None,
+        "peak": round(peak_now, 2), "peak_pct": round(peak_pct, 2),
+        "drawdown": round(dd, 2), "level": "预警",
+    }
+    trail_min = float(rules.get("spike_trail_min", 5.0))
+    trail_dd = float(rules.get("spike_trail_dd", 2.0))
+    zone_pct = float(rules.get("spike_zone_pct", 6.0))
+    if (rules.get("spike_trail_enabled", False) and peak_pct >= trail_min and dd >= trail_dd):
+        return [{**common, "strategy": "冲高回落·兑现",
+                 "reasons": [
+                     f"盘中高点 {peak_now:.2f}（较昨收 +{peak_pct:.1f}%）后回落 {dd:.1f}%",
+                     f"现价 {live:.2f}（较昨收 {live_pct:+.1f}%）{pnl}",
+                     "兑现窗口：回测继续持有为负期望(胜率15.2%)，可部分兑现，不贪最后一个铜板",
+                 ]}]
+    if rules.get("spike_zone_enabled", False) and live_pct >= zone_pct:
+        return [{**common, "strategy": "冲高兑现区",
+                 "reasons": [
+                     f"现价 {live:.2f} 较昨收 +{live_pct:.1f}%（≥{zone_pct:g}%）{pnl}",
+                     "急拉后回落概率大，兑现区口径：持仓者可部分兑现（非卖出纪律，自行决断）",
+                 ]}]
+    return []
+
+
 def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = False) -> dict[str, Any]:
     """intraday 盘中预警，confirm 尾盘确认，limit 复核涨停日中点，close 仅刷新收盘形态。"""
     cfg = effective_config()
@@ -727,6 +804,10 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
             name = names.get(code) or q.get("name") or code
             if mode == "intraday" and eff["market_status"] == "trading":
                 found.extend(_price_alerts(code, name, q, cfg.sell, cost))
+                # 主动止盈（盘中冲高兑现）：与破位通道并行，涨上去也提示兑现。
+                # 只依赖报价+昨收，不依赖历史 K 线，故放在历史检查之前。
+                found.extend(_spike_alerts(code, name, q, rules, cost,
+                                           ds.effective_trading_date()["date"].replace("-", "")))
                 if seal_alert := _seal_weak_alert(code, name, q, today):
                     found.append(seal_alert)
             if price_only:
@@ -754,6 +835,7 @@ def scan(mode: str = "intraday", *, preview: bool = False, price_only: bool = Fa
             state.checked_codes.clear()
             state.structures.clear()
             state.quoted_codes.clear()
+            state.spike_peak.clear()  # 主动止盈峰值按日重置，不跨日沿用
             state.last_price_check = None
             state.sent_date = today
         if mode == "intraday" and eff["market_status"] == "trading" and not preview:

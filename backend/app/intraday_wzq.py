@@ -26,6 +26,9 @@ _lock = threading.Lock()
 RULES = {"weak_buffer": 0.002, "break_buffer": 0.001, "volume_accel": 1.5,
          "confirm_seconds": 45, "quote_max_age": 60, "sample_max_gap": 120,
          "chase_buffer": 0.005}
+# 邮件投递失败重试约束：最多 2 次、退避 5 分钟起步（配合 notifier 层熔断）。
+MAIL_RETRY_MAX = 2
+MAIL_RETRY_BACKOFF = 300
 STAGES = {"waiting": "等待先弱", "weak": "已弱待收复", "reclaimed": "转强观察",
           "pending": "突破待确认", "confirmed": "买入候选", "invalid": "已失效",
           "chased": "超价放弃"}
@@ -278,6 +281,15 @@ def _build_push(item, gate):
     repeat = dedup in item["notified"]
     if repeat and not item.get("delivery_error"):
         return None
+    # 2026-12-20：投递失败重试加次数上限 + 退避，防止 SMTP 限流时每 45 秒一轮的
+    # 「已失效」重建推送死亡螺旋（12-16 单日 168 封失效邮件、178 封发送失败）。
+    if repeat and item.get("delivery_error"):
+        retry = item.setdefault("mail_retry", {}).get(dedup, {})
+        if int(retry.get("count", 0)) >= MAIL_RETRY_MAX:
+            item["delivery_error"] = "邮件重试已达上限，停止重试（避免限流刷屏）"
+            return None
+        if float(retry.get("next_ts", 0)) > datetime.now(SH).timestamp():
+            return None  # 退避窗口内静默，等下一次到点再重建
     label = STAGES[push_stage]
     body = (f"{item['name']}({item['code']})｜昨日{item['background']}｜{label}"
             f"\n行情 {item['quote_time']}，现价{item['price']}，分时均价{item['vwap']}"
@@ -338,9 +350,15 @@ def send_batch(pushes: list[dict], today: str) -> None:
         sent.extend(ch.id for ch in targets if ch.id not in failed and ch.id not in sent)
         if failed:
             names = [ch.name or ch.id for ch in targets if ch.id in failed]
-            item["delivery_error"] = "邮件未送达，将重试：" + "、".join(names)
+            retry = item.setdefault("mail_retry", {}).setdefault(
+                p["dedup"], {"count": 0, "next_ts": 0.0})
+            retry["count"] = int(retry.get("count", 0)) + 1
+            retry["next_ts"] = datetime.now(SH).timestamp() + MAIL_RETRY_BACKOFF
+            item["delivery_error"] = (f"邮件未送达（第 {retry['count']} 次），"
+                                      f"{int(MAIL_RETRY_BACKOFF)} 秒后重试：" + "、".join(names))
         else:
             item.pop("delivery_error", None)
+            item.setdefault("mail_retry", {}).pop(p["dedup"], None)
 
 
 def poll():

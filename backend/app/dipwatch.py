@@ -38,7 +38,9 @@ DATA = Path(__file__).resolve().parents[1] / "data" / "dip_watch"
 SH = ZoneInfo("Asia/Shanghai")
 RULES = {"band_low": -0.02, "band_high": 0.015, "vr_min": 2.5,
          "pool_days": 10, "start": "09:35", "end": "14:55",
-         "surge_after": "14:40", "surge_min": 0.02}   # R9：尾盘急拉捕捉（次日低吸衔接）；窗口延至14:55
+         "surge_after": "14:40", "surge_min": 0.02,   # R9：尾盘急拉捕捉（次日低吸衔接）；窗口延至14:55
+         "min_amount_yi": 2.0}  # 流动性下限：预估全天成交额≥2亿（与 tailpick MIN_AMOUNT 统一）
+
 
 _lock = threading.Lock()
 _state: dict = {"date": "", "pool": [], "pool_built": "", "sent": set(), "events": []}
@@ -159,12 +161,8 @@ def build_pool() -> dict[str, list[str]]:
     return {"codes": sorted(codes), "sources": sources}
 
 
-def _vr_estimate(q: dict) -> float | None:
-    """降级源无量比时按 amount 进度折算（当日折算全天 / 昨日全天）。失败返回 None。"""
-    amount = q.get("amount")
-    pre_close = q.get("pre_close")
-    if not amount or not pre_close:
-        return None
+def _session_frac() -> float | None:
+    """当前时点已完成的交易分钟占全天 240 分钟的比例（含 5 分钟最小保护）。"""
     now = datetime.now(SH)
     t = now.hour * 60 + now.minute
     if t >= 13 * 60:
@@ -175,7 +173,18 @@ def _vr_estimate(q: dict) -> float | None:
         return None
     if mins <= 5:
         return None
-    frac = max(0.05, min(1.0, mins / 240))
+    return max(0.05, min(1.0, mins / 240))
+
+
+def _vr_estimate(q: dict) -> float | None:
+    """降级源无量比时按 amount 进度折算（当日折算全天 / 昨日全天）。失败返回 None。"""
+    amount = q.get("amount")
+    pre_close = q.get("pre_close")
+    if not amount or not pre_close:
+        return None
+    frac = _session_frac()
+    if frac is None:
+        return None
     try:
         hist = ds.stock_history(str(q["code"]), days=10)
         if hist is None or len(hist) < 2:
@@ -188,7 +197,13 @@ def _vr_estimate(q: dict) -> float | None:
         return None
 
 
-def _check(code: str, q: dict) -> dict | None:
+def _check(code: str, q: dict, enforce_liquidity: bool = True) -> dict | None:
+    """水下低吸判定。
+
+    enforce_liquidity=True（dipwatch 盘中）：按时段进度折算预估全天成交额，<2亿拒绝。
+    enforce_liquidity=False（tailpick 尾盘调用）：amount 已是接近全天的快照额，
+    tailpick 自身有 MIN_AMOUNT 预筛，不再折算，避免尾盘/非交易时段误杀。
+    """
     price = q.get("price")
     pre = q.get("pre_close")
     if not price or not pre or pre <= 0:
@@ -203,6 +218,17 @@ def _check(code: str, q: dict) -> dict | None:
         return None
     vol = q.get("volume")
     amount = q.get("amount")
+    # 流动性下限：量比是相对昨日同期，地量股昨日几无成交时今日稍放即达标，
+    # 但绝对成交额极小（用户反馈「底下没多少成交量也报送」→ 买不进/易操纵）。
+    est_full_yi = None
+    if enforce_liquidity:
+        # 按当前时段进度折算全天成交额，<2 亿直接跳过（早盘小量不误伤）。
+        frac = _session_frac()
+        if not amount or frac is None:
+            return None
+        est_full_yi = float(amount) / frac / 1e8
+        if est_full_yi < RULES["min_amount_yi"]:
+            return None
     vwap = None
     if vol and amount and vol > 0:
         vwap = float(amount) / (float(vol) * 100)   # 腾讯量=手、额=元
@@ -216,6 +242,7 @@ def _check(code: str, q: dict) -> dict | None:
         "price": round(float(price), 2), "pre_close": round(float(pre), 2),
         "gain": round(gain * 100, 2), "volume_ratio": round(float(vr), 2),
         "vwap": round(vwap, 3), "turnover": q.get("turnover"),
+        "est_amount_yi": round(est_full_yi, 2) if est_full_yi is not None else None,
         "quote_time": q.get("quote_time") or "",
     }
 
@@ -293,6 +320,7 @@ def _notify(alerts: list[dict]) -> None:
     body = "\n".join(
         f"{a['name']}({a['code']})｜白名单:{a['background']}"
         f"\n  现价 {a['price']}（昨收 {a['pre_close']}，{a['gain']:+.2f}%）｜量比 {a['volume_ratio']}｜"
+        f"预估全天成交 {a.get('est_amount_yi', '--')}亿｜"
         f"分时均价 {a['vwap']}｜换手 {a['turnover'] or '--'}%｜{a['quote_time']}"
         f"\n  依据：水下+爆量(≥2.5×)当日 +3.65%/胜率73%（5年320万样本）；纯水下 -0.41% 负期望，量能是分水岭"
         for a in alerts[:10])
